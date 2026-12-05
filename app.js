@@ -135,7 +135,7 @@ async function requestMicrophonePermission() {
       }
     });
 
-    if (activeMicStream) {
+    if (activeMicStream && activeMicStream !== stream) {
       activeMicStream.getTracks().forEach(t => t.stop());
     }
     activeMicStream = stream;
@@ -300,6 +300,21 @@ function processJarvisCommands(rawText) {
   return cleanText;
 }
 
+function buildJarvisSystemInstruction() {
+  const normHeading = Math.round(((state.heading % 360) + 360) % 360) % 360;
+  const hrText = state.bleConnected && state.heartRate > 0 ? `${state.heartRate} BPM` : 'nepřipojeno';
+  return `Jsi J.A.R.V.I.S., palubní umělá inteligence obleku Mark VII. Odpovídej česky, stručně, věcně, oslovuj "pane" (bez hvězdiček a markdownu, max 2-3 krátké věty).
+Aktuální telemetrie:
+- Režim HUDu: ${state.mode}
+- Tep pilota (Garmin 965): ${hrText}
+- Azimut kompasu: ${normHeading}° (${getCardinalDirection(normHeading)})
+- Náklon hlavy: Pitch ${state.pitchDeg.toFixed(1)}°, Roll ${state.rollDeg.toFixed(1)}°
+- Zaměření cíle: ${state.targetLocked ? 'AKTIVNÍ' : 'NEAKTIVNÍ'}
+
+Pro ovládání obleku přidej na konec tag:
+[CMD:MODE:RECON], [CMD:MODE:COMBAT], [CMD:MODE:FLIGHT], [CMD:MODE:SCAN], [CMD:LOCK:ON], [CMD:LOCK:OFF], [CMD:REPULSOR], [CMD:CALIBRATE_NORTH]`;
+}
+
 async function askJarvis(userPrompt) {
   if (!userPrompt || !userPrompt.trim()) return;
   const prompt = userPrompt.trim();
@@ -319,20 +334,6 @@ async function askJarvis(userPrompt) {
   state.jarvisStatus = 'THINKING';
   state.jarvisResponse = `Komunikuji s ${activeModel}...`;
 
-  const normHeading = Math.round(((state.heading % 360) + 360) % 360) % 360;
-  const hrText = state.bleConnected && state.heartRate > 0 ? `${state.heartRate} BPM` : 'nepřipojeno';
-
-  const systemInstruction = `Jsi J.A.R.V.I.S., palubní umělá inteligence obleku Mark VII. Odpovídej česky, stručně, věcně, oslovuj "pane" (bez hvězdiček a markdownu, max 2-3 krátké věty).
-Aktuální telemetrie:
-- Režim HUDu: ${state.mode}
-- Tep pilota (Garmin 965): ${hrText}
-- Azimut kompasu: ${normHeading}° (${getCardinalDirection(normHeading)})
-- Náklon hlavy: Pitch ${state.pitchDeg.toFixed(1)}°, Roll ${state.rollDeg.toFixed(1)}°
-- Zaměření cíle: ${state.targetLocked ? 'AKTIVNÍ' : 'NEAKTIVNÍ'}
-
-Pro ovládání obleku přidej na konec tag:
-[CMD:MODE:RECON], [CMD:MODE:COMBAT], [CMD:MODE:FLIGHT], [CMD:MODE:SCAN], [CMD:LOCK:ON], [CMD:LOCK:OFF], [CMD:REPULSOR], [CMD:CALIBRATE_NORTH]`;
-
   const requestContents = [
     ...state.chatHistory,
     { role: 'user', parts: [{ text: prompt }] }
@@ -344,7 +345,7 @@ Pro ovládání obleku přidej na konec tag:
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: systemInstruction }] },
+        systemInstruction: { parts: [{ text: buildJarvisSystemInstruction() }] },
         contents: requestContents,
         generationConfig: {
           temperature: 0.6,
@@ -378,10 +379,151 @@ Pro ovládání obleku přidej na konec tag:
   }
 }
 
+function blobToBase64(blob) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onloadend = () => {
+      const parts = String(reader.result || '').split(',');
+      resolve(parts[1] || '');
+    };
+    reader.onerror = reject;
+    reader.readAsDataURL(blob);
+  });
+}
+
+async function askJarvisWithAudio(audioBlob, mimeType = 'audio/webm') {
+  const key = getActiveApiKey();
+  const activeModel = getActiveModel();
+
+  if (!key) {
+    const msg = 'Pane, nemáte zadaný Gemini API klíč. Zadejte ho do pole na úvodní obrazovce.';
+    state.jarvisResponse = msg;
+    state.jarvisStatus = 'ERROR';
+    speakJarvis(msg);
+    return;
+  }
+
+  state.jarvisStatus = 'THINKING';
+  state.jarvisUserTranscript = '[HLASOVÝ VSTUP]';
+  state.jarvisResponse = `Zpracovávám zvuk v ${activeModel}...`;
+
+  try {
+    const base64Audio = await blobToBase64(audioBlob);
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(key)}`;
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        systemInstruction: { parts: [{ text: buildJarvisSystemInstruction() }] },
+        contents: [
+          ...state.chatHistory.slice(-8),
+          {
+            role: 'user',
+            parts: [
+              { inlineData: { mimeType, data: base64Audio } },
+              { text: 'Odpověz na hlasový pokyn z přiloženého zvuku.' }
+            ]
+          }
+        ],
+        generationConfig: {
+          temperature: 0.5,
+          maxOutputTokens: 240
+        }
+      })
+    });
+
+    if (!response.ok) {
+      const errData = await response.json().catch(() => ({}));
+      throw new Error(errData?.error?.message || `HTTP ${response.status}`);
+    }
+
+    const data = await response.json();
+    const rawReply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Omlouvám se pane, nerozuměl jsem.';
+    const cleanReply = processJarvisCommands(rawReply);
+
+    state.chatHistory.push({ role: 'user', parts: [{ text: '[Hlasový dotaz]' }] });
+    state.chatHistory.push({ role: 'model', parts: [{ text: cleanReply }] });
+    if (state.chatHistory.length > 10) {
+      state.chatHistory = state.chatHistory.slice(-10);
+    }
+
+    state.jarvisResponse = cleanReply;
+    state.jarvisStatus = 'STANDBY';
+    speakJarvis(cleanReply);
+  } catch (err) {
+    console.error('Gemini Audio Error:', err);
+    state.jarvisStatus = 'ERROR';
+    state.jarvisResponse = `Chyba hlasového API (${activeModel}): ${err.message}`;
+  }
+}
+
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
 let isListening = false;
+
+let mediaRecorder = null;
+let audioChunks = [];
+let isRecordingAudio = false;
+
 const btnMicDesktop = document.getElementById('btn-mic-desktop');
+
+async function ensureStreamForRecorder() {
+  if (!activeMicStream || !activeMicStream.active) {
+    await requestMicrophonePermission();
+  }
+  return activeMicStream && activeMicStream.active ? activeMicStream : null;
+}
+
+async function toggleAudioFallbackRecording() {
+  const stream = await ensureStreamForRecorder();
+  if (!stream || typeof MediaRecorder === 'undefined') {
+    state.jarvisStatus = 'ERROR';
+    state.jarvisResponse = 'Záznam zvuku není v tomto prohlížeči dostupný — použijte textové pole.';
+    return;
+  }
+
+  if (!isRecordingAudio) {
+    audioChunks = [];
+    const preferredTypes = ['audio/webm;codecs=opus', 'audio/webm', 'audio/mp4', 'audio/ogg'];
+    const supportedType = preferredTypes.find(t => MediaRecorder.isTypeSupported?.(t)) || '';
+
+    try {
+      mediaRecorder = supportedType
+        ? new MediaRecorder(stream, { mimeType: supportedType })
+        : new MediaRecorder(stream);
+    } catch (e) {
+      mediaRecorder = new MediaRecorder(stream);
+    }
+
+    mediaRecorder.ondataavailable = (e) => {
+      if (e.data && e.data.size > 0) {
+        audioChunks.push(e.data);
+      }
+    };
+
+    mediaRecorder.onstop = async () => {
+      isRecordingAudio = false;
+      btnMicDesktop.classList.remove('listening');
+      const mime = mediaRecorder.mimeType || 'audio/webm';
+      const blob = new Blob(audioChunks, { type: mime });
+      if (blob.size > 0) {
+        await askJarvisWithAudio(blob, mime);
+      } else {
+        state.jarvisStatus = 'STANDBY';
+        state.jarvisResponse = 'Žádný zvuk nebyl zachycen.';
+      }
+    };
+
+    mediaRecorder.start();
+    isRecordingAudio = true;
+    state.jarvisStatus = 'LISTENING';
+    state.jarvisUserTranscript = 'Nahrávám... (dalším stiskem odešlete)';
+    btnMicDesktop.classList.add('listening');
+    audio.playMicStart();
+  } else {
+    mediaRecorder.stop();
+  }
+}
 
 if (SpeechRecognition) {
   recognition = new SpeechRecognition();
@@ -414,18 +556,18 @@ if (SpeechRecognition) {
   recognition.onerror = (event) => {
     isListening = false;
     btnMicDesktop.classList.remove('listening');
-    state.jarvisStatus = 'ERROR';
     if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
-      state.jarvisResponse = 'Mikrofon není povolen. Klikněte na POVOLIT MIKROFON nebo povolte mikrofon v prohlížeči.';
+      state.jarvisStatus = 'ERROR';
+      state.jarvisResponse = 'Mikrofon není povolen. Klikněte na POVOLIT MIKROFON nebo povolte mikrofon u adresního řádku.';
     } else {
-      state.jarvisResponse = `Chyba hlasového rozpoznávání (${event.error}). Můžete použít i textové pole.`;
+      toggleAudioFallbackRecording();
     }
   };
 
   recognition.onend = () => {
     isListening = false;
-    btnMicDesktop.classList.remove('listening');
-    if (state.jarvisStatus === 'LISTENING') {
+    if (!isRecordingAudio) btnMicDesktop.classList.remove('listening');
+    if (state.jarvisStatus === 'LISTENING' && !isRecordingAudio) {
       state.jarvisStatus = 'STANDBY';
     }
   };
@@ -437,8 +579,13 @@ async function toggleVoiceListening() {
     if (!state.micGranted) return;
   }
 
+  if (isRecordingAudio) {
+    await toggleAudioFallbackRecording();
+    return;
+  }
+
   if (!recognition) {
-    state.jarvisResponse = 'Web SpeechRecognition není v tomto prohlížeči podporován — použijte textové pole.';
+    await toggleAudioFallbackRecording();
     return;
   }
 
@@ -449,8 +596,7 @@ async function toggleVoiceListening() {
     try {
       recognition.start();
     } catch (e) {
-      state.jarvisStatus = 'ERROR';
-      state.jarvisResponse = 'Nelze spustit rozpoznávání hlasu.';
+      await toggleAudioFallbackRecording();
     }
   }
 }
