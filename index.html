@@ -1,0 +1,51 @@
+<!DOCTYPE html>
+<html lang="cs">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>MARK VII // TACTICAL HUD (WebXR)</title>
+  <link rel="stylesheet" href="style.css">
+  <script type="importmap">
+    {
+      "imports": {
+        "three": "https://unpkg.com/three@0.169.0/build/three.module.js",
+        "three/addons/": "https://unpkg.com/three@0.169.0/examples/jsm/"
+      }
+    }
+  </script>
+</head>
+<body>
+  <div id="overlay">
+    <div class="boot-panel">
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE</div>
+      <h1>MARK VII HUD</h1>
+      <p class="subtitle">WebXR Passthrough & Spatial Head-Locked Telemetry pro Meta Quest 2</p>
+      
+      <div class="status-grid">
+        <div class="status-item"><span>WEBXR:</span> <span id="xr-status">KONTROLA...</span></div>
+        <div class="status-item"><span>PASSTHROUGH:</span> <span id="ar-status">KONTROLA...</span></div>
+        <div class="status-item"><span>HAND TRACKING:</span> <span>AKTIVNÍ</span></div>
+        <div class="status-item"><span>VOICE/AUDIO:</span> <span>SYNTH READY</span></div>
+      </div>
+
+      <div class="controls-info">
+        <h3>OVLÁDÁNÍ V QUESTU:</h3>
+        <ul>
+          <li><strong>Levý Trigger / Pinch:</strong> Přepínání režimů (RECON / COMBAT / FLIGHT / SCAN)</li>
+          <li><strong>Pravý Trigger / Pinch:</strong> Zaměření cíle (Target Lock) + Repulsor Pulse</li>
+          <li><strong>Pohyb hlavy:</strong> Dynamický umělý horizont, kompas a setrvačnost HUDu</li>
+        </ul>
+      </div>
+
+      <div id="button-container">
+        <button id="btn-enter-ar" class="primary-btn" disabled>SPUSTIT PASSTHROUGH HUD (AR)</button>
+        <button id="btn-enter-vr" class="secondary-btn" disabled>SPUSTIT SIMULACI (VR)</button>
+        <button id="btn-desktop-preview" class="ghost-btn">NÁHLED NA MONITORU (3D)</button>
+      </div>
+      <p class="note">Poznámka: WebXR na Questu vyžaduje HTTPS (např. Netlify, GitHub Pages nebo localhost přes ADB).</p>
+    </div>
+  </div>
+
+  <script type="module" src="app.js"></script>
+</body>
+</html>
