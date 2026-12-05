@@ -17,7 +17,7 @@
 <body>
   <div id="overlay">
     <div class="boot-panel">
-      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.6</div>
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.7</div>
       <h1>MARK VII HUD</h1>
       <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas, Garmin 965 BLE & Gemini J.A.R.V.I.S.</p>
       
@@ -33,17 +33,18 @@
         <div class="api-row">
           <input type="password" id="gemini-api-key" placeholder="AIzaSy..." autocomplete="off">
           <select id="gemini-model" title="Výběr free-tier modelu">
-            <option value="gemini-2.5-flash">gemini-2.5-flash (Free)</option>
-            <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (Free)</option>
-            <option value="gemini-3-flash-preview">gemini-3-flash-preview (Free)</option>
-            <option value="gemini-3.8-flash">gemini-3.8-flash</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (nejrychlejší, ~500/den)</option>
+            <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (~1000/den)</option>
+            <option value="gemini-3.1-flash-lite">gemini-3.1-flash-lite (~500/den)</option>
+            <option value="gemini-2.5-flash">gemini-2.5-flash (~250/den)</option>
+            <option value="gemini-3.8-flash">gemini-3.8-flash (jen ~20/den)</option>
           </select>
           <button id="btn-save-api" class="secondary-btn small-btn" type="button">ULOŽIT</button>
         </div>
         <div class="api-row">
           <select id="voice-mode" title="Hlasový výstup">
-            <option value="gemini">HLAS: Gemini TTS</option>
-            <option value="browser">HLAS: prohlížeč</option>
+            <option value="browser">HLAS: prohlížeč (okamžitý)</option>
+            <option value="gemini">HLAS: Gemini TTS (pomalý, free ~10/den)</option>
             <option value="mute">HLAS: vypnuto</option>
           </select>
           <select id="voice-name" title="Hlas Gemini TTS">

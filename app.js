@@ -9,7 +9,7 @@ const PALETTES = {
 };
 
 const STORAGE_KEY_API = 'mark7_gemini_api_key';
-const STORAGE_KEY_MODEL = 'mark7_gemini_model';
+const STORAGE_KEY_MODEL = 'mark7_gemini_model_v36';
 
 const state = {
   modeIndex: 0,
@@ -39,7 +39,7 @@ const state = {
 
   micGranted: false,
   apiKey: localStorage.getItem(STORAGE_KEY_API) || '',
-  model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-2.5-flash',
+  model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3.5-flash-lite',
   jarvisStatus: 'STANDBY',
   jarvisUserTranscript: '',
   jarvisResponse: 'Systémy Mark VII připraveny, pane. Klikněte na POVOLIT MIKROFON nebo zadejte dotaz.',
@@ -228,9 +228,9 @@ btnSaveApi.addEventListener('click', () => {
 });
 
 // --- HLASOVÝ VÝSTUP (Gemini TTS + fallback na hlas prohlížeče) ---
-const STORAGE_KEY_VOICE = 'mark7_voice_cfg';
+const STORAGE_KEY_VOICE = 'mark7_voice_cfg_v36';
 const voiceCfg = Object.assign(
-  { mode: 'gemini', voice: 'Charon', model: 'gemini-3.1-flash-tts-preview' },
+  { mode: 'browser', voice: 'Charon', model: 'gemini-3.1-flash-tts-preview' },
   (() => { try { return JSON.parse(localStorage.getItem(STORAGE_KEY_VOICE)) || {}; } catch (e) { return {}; } })()
 );
 [['voice-mode', 'mode'], ['voice-name', 'voice'], ['tts-model', 'model']].forEach(([id, k]) => {
@@ -305,6 +305,7 @@ function createSpeaker() {
   let chain = Promise.resolve();
 
   const maybeDone = () => {
+    if (mode === 'browser' && 'speechSynthesis' in window) return; // stav řídí utterance
     if (alive() && finished && pending === 0 &&
         (state.jarvisStatus === 'SPEAKING' || state.jarvisStatus === 'THINKING')) {
       state.jarvisStatus = 'STANDBY';
@@ -340,6 +341,7 @@ function createSpeaker() {
   const emit = (text) => {
     const t = text.trim();
     if (!t) return;
+    if (!useGemini) { speakBrowser(t, true); return; }
     pending++;
     const req = fetchGeminiTts(t);
     req.catch(() => {}); // chyba se zpracuje v řetězci níž
@@ -361,7 +363,7 @@ function createSpeaker() {
   return {
     // text = celá dosavadní odpověď; věta se odešle, jakmile je dokončená
     feed(text) {
-      if (!useGemini) return;
+      if (mode === 'mute') return;
       for (;;) {
         const rest = text.slice(sent);
         const m = /^[\s\S]*?[.!?…]+(?=\s)/.exec(rest) ||
@@ -372,15 +374,12 @@ function createSpeaker() {
       }
     },
     finish(text) {
-      if (useGemini) {
+      if (mode !== 'mute') {
         this.feed(text);
         emit(text.slice(sent));
         sent = text.length;
-      } else if (mode === 'browser') {
-        speakBrowser(text.trim());
       }
       finished = true;
-      if (!useGemini && mode !== 'browser') state.jarvisStatus = 'STANDBY';
       maybeDone();
     }
   };
@@ -464,7 +463,16 @@ Pro ovládání obleku přidej na konec tag:
 let geminiAbort = null;
 let jarvisReq = 0;
 
-async function callGemini(contents, { temperature = 0.6, noThinking = false, onText = () => {} } = {}) {
+const MODEL_FALLBACKS = ['gemini-3.5-flash-lite', 'gemini-2.5-flash-lite', 'gemini-3.1-flash-lite'];
+
+function switchModel(next) {
+  if (!Array.from(modelSelect.options).some(o => o.value === next)) modelSelect.add(new Option(next, next));
+  modelSelect.value = next;
+  state.model = next;
+  try { localStorage.setItem(STORAGE_KEY_MODEL, next); } catch (e) {}
+}
+
+async function callGemini(contents, { temperature = 0.6, noThinking = false, onText = () => {}, tried = [] } = {}) {
   const key = getActiveApiKey();
   if (!key) throw new Error('NO_KEY');
   const model = getActiveModel();
@@ -494,7 +502,14 @@ async function callGemini(contents, { temperature = 0.6, noThinking = false, onT
       const e = await res.json().catch(() => ({}));
       const msg = e?.error?.message || `HTTP ${res.status}`;
       if (generationConfig.thinkingConfig && /think/i.test(msg)) {
-        return callGemini(contents, { temperature, noThinking: true, onText });
+        return callGemini(contents, { temperature, noThinking: true, onText, tried });
+      }
+      const next = MODEL_FALLBACKS.find(m => m !== model && !tried.includes(m));
+      if (next && (res.status === 429 || res.status === 404 || /quota|not found|not supported/i.test(msg))) {
+        console.warn(`Model ${model} nedostupný (${msg}), přepínám na ${next}`);
+        state.jarvisResponse = `Model ${model} je nedostupný (limit), přepínám na ${next}...`;
+        switchModel(next);
+        return callGemini(contents, { temperature, noThinking, onText, tried: [...tried, model] });
       }
       throw new Error(res.status === 429 ? 'Limit free tieru vyčerpán, zkuste to za chvíli.' : msg);
     }
