@@ -250,12 +250,12 @@ document.getElementById('btn-test-voice').addEventListener('click', () => {
 });
 
 let ttsReq = 0;
-let ttsSource = null;
+const ttsSources = new Set();
 
 function stopSpeaking() {
   ttsReq++;
-  try { ttsSource?.stop(); } catch (e) {}
-  ttsSource = null;
+  ttsSources.forEach(src => { try { src.stop(); } catch (e) {} });
+  ttsSources.clear();
   try { window.speechSynthesis?.cancel(); } catch (e) {}
   if (state.jarvisStatus === 'SPEAKING') state.jarvisStatus = 'STANDBY';
 }
@@ -292,50 +292,102 @@ async function fetchGeminiTts(text) {
   }
 }
 
-// Gemini TTS vrací surové PCM 16-bit mono (typicky 24 kHz)
-function playPcm(b64, rate, id) {
-  audio.init();
-  const bin = atob(b64);
-  const n = bin.length >> 1;
-  const buf = audio.ctx.createBuffer(1, n, rate);
-  const ch = buf.getChannelData(0);
-  for (let i = 0; i < n; i++) {
-    let v = (bin.charCodeAt(2 * i + 1) << 8) | bin.charCodeAt(2 * i);
-    if (v & 0x8000) v -= 0x10000;
-    ch[i] = v / 32768;
-  }
-  const src = audio.ctx.createBufferSource();
-  src.buffer = buf;
-  src.connect(audio.ctx.destination);
-  src.onended = () => {
-    if (id !== ttsReq) return;
-    ttsSource = null;
-    if (state.jarvisStatus === 'SPEAKING') state.jarvisStatus = 'STANDBY';
-  };
-  ttsSource = src;
-  state.jarvisStatus = 'SPEAKING';
-  src.start();
-}
-
-async function speakJarvis(text) {
-  if (!text) return;
+// Mluvčí: dokončené věty jdou hned do TTS (paralelně) a přehrávají se plynule za sebou,
+// takže hlas začne mluvit dřív, než model dopíše celou odpověď.
+function createSpeaker() {
   stopSpeaking();
-  const id = ttsReq;
-  if (voiceCfg.mode === 'mute') return;
-  if (voiceCfg.mode === 'gemini' && getActiveApiKey()) {
-    try {
-      state.jarvisStatus = 'THINKING'; // generuje se hlas
-      const { b64, rate } = await fetchGeminiTts(text);
-      if (id !== ttsReq) return;
-      playPcm(b64, rate, id);
-      return;
-    } catch (e) {
-      console.warn('Gemini TTS selhalo, používám hlas prohlížeče:', e);
-      if (id !== ttsReq) return;
+  const id = ++ttsReq;
+  const alive = () => id === ttsReq;
+  const mode = voiceCfg.mode;
+  const useGemini = mode === 'gemini' && !!getActiveApiKey();
+  if (useGemini) audio.init();
+  let sent = 0, pending = 0, nextAt = 0, finished = false;
+  let chain = Promise.resolve();
+
+  const maybeDone = () => {
+    if (alive() && finished && pending === 0 &&
+        (state.jarvisStatus === 'SPEAKING' || state.jarvisStatus === 'THINKING')) {
       state.jarvisStatus = 'STANDBY';
     }
-  }
-  speakBrowser(text);
+  };
+
+  const schedule = (b64, rate) => {
+    const bin = atob(b64);
+    const n = bin.length >> 1;
+    const buf = audio.ctx.createBuffer(1, n, rate);
+    const ch = buf.getChannelData(0);
+    for (let i = 0; i < n; i++) {
+      let v = (bin.charCodeAt(2 * i + 1) << 8) | bin.charCodeAt(2 * i);
+      if (v & 0x8000) v -= 0x10000;
+      ch[i] = v / 32768;
+    }
+    const src = audio.ctx.createBufferSource();
+    src.buffer = buf;
+    src.connect(audio.ctx.destination);
+    const startAt = Math.max(audio.ctx.currentTime + 0.03, nextAt);
+    nextAt = startAt + buf.duration;
+    ttsSources.add(src);
+    src.onended = () => {
+      ttsSources.delete(src);
+      if (!alive()) return;
+      pending--;
+      maybeDone();
+    };
+    state.jarvisStatus = 'SPEAKING';
+    src.start(startAt);
+  };
+
+  const emit = (text) => {
+    const t = text.trim();
+    if (!t) return;
+    pending++;
+    const req = fetchGeminiTts(t);
+    req.catch(() => {}); // chyba se zpracuje v řetězci níž
+    chain = chain.then(async () => {
+      try {
+        const { b64, rate } = await req;
+        if (alive()) schedule(b64, rate);
+      } catch (e) {
+        if (!alive()) return;
+        console.warn('Gemini TTS selhalo, hlas prohlížeče:', e);
+        const wait = Math.max(0, (nextAt - audio.ctx.currentTime) * 1000);
+        setTimeout(() => { if (alive()) speakBrowser(t, true); }, wait);
+        pending--;
+        maybeDone();
+      }
+    });
+  };
+
+  return {
+    // text = celá dosavadní odpověď; věta se odešle, jakmile je dokončená
+    feed(text) {
+      if (!useGemini) return;
+      for (;;) {
+        const rest = text.slice(sent);
+        const m = /^[\s\S]*?[.!?…]+(?=\s)/.exec(rest) ||
+          (sent === 0 ? /^[\s\S]{35,}?[,;:](?=\s)/.exec(rest) : null); // první úsek klidně dřív
+        if (!m) break;
+        emit(m[0]);
+        sent += m[0].length;
+      }
+    },
+    finish(text) {
+      if (useGemini) {
+        this.feed(text);
+        emit(text.slice(sent));
+        sent = text.length;
+      } else if (mode === 'browser') {
+        speakBrowser(text.trim());
+      }
+      finished = true;
+      if (!useGemini && mode !== 'browser') state.jarvisStatus = 'STANDBY';
+      maybeDone();
+    }
+  };
+}
+
+function speakJarvis(text) {
+  if (text) createSpeaker().finish(text);
 }
 
 // --- J.A.R.V.I.S. AI ENGINE ---
@@ -349,10 +401,10 @@ if ('speechSynthesis' in window) {
   window.speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
 }
 
-function speakBrowser(text) {
+function speakBrowser(text, queue = false) {
   if (!('speechSynthesis' in window) || !text) return;
   try {
-    window.speechSynthesis.cancel();
+    if (!queue) window.speechSynthesis.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = 'cs-CZ'; u.rate = 1.04; u.pitch = 0.92;
     if (czVoice) u.voice = czVoice;
@@ -397,7 +449,7 @@ function processJarvisCommands(rawText) {
 function buildJarvisSystemInstruction() {
   const normHeading = Math.round(((state.heading % 360) + 360) % 360) % 360;
   const hrText = state.bleConnected && state.heartRate > 0 ? `${state.heartRate} BPM` : 'nepřipojeno';
-  return `Jsi J.A.R.V.I.S., palubní umělá inteligence obleku Mark VII. Odpovídej česky, stručně, věcně, oslovuj "pane" (bez hvězdiček a markdownu, max 2-3 krátké věty).
+  return `Jsi J.A.R.V.I.S., palubní umělá inteligence obleku Mark VII. Odpovídej česky, stručně, věcně, oslovuj "pane" (bez hvězdiček a markdownu, maximálně 2 krátké věty).
 Aktuální telemetrie:
 - Režim HUDu: ${state.mode}
 - Tep pilota (Garmin 965): ${hrText}
@@ -412,34 +464,26 @@ Pro ovládání obleku přidej na konec tag:
 let geminiAbort = null;
 let jarvisReq = 0;
 
-async function callGemini(contents, { json = false, temperature = 0.6, noThinking = false } = {}) {
+async function callGemini(contents, { temperature = 0.6, noThinking = false, onText = () => {} } = {}) {
   const key = getActiveApiKey();
   if (!key) throw new Error('NO_KEY');
   const model = getActiveModel();
   geminiAbort?.abort();
   const ctl = geminiAbort = new AbortController();
-  const timer = setTimeout(() => ctl.abort(), 20000);
+  const timer = setTimeout(() => ctl.abort(), 25000);
 
-  // "Thinking" se počítá do maxOutputTokens – bez vypnutí chodily prázdné/useknuté odpovědi.
-  const generationConfig = { temperature, maxOutputTokens: 1024 };
+  // "Thinking" zdržuje a žere maxOutputTokens → co nejnižší
+  const generationConfig = { temperature, maxOutputTokens: 512 };
   if (!noThinking) {
     if (/^gemini-2\.5/.test(model)) generationConfig.thinkingConfig = { thinkingBudget: 0 };
-    else if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: 'low' };
-  }
-  if (json) {
-    generationConfig.responseMimeType = 'application/json';
-    generationConfig.responseSchema = {
-      type: 'OBJECT',
-      properties: { transcript: { type: 'STRING' }, reply: { type: 'STRING' } },
-      required: ['transcript', 'reply']
-    };
+    else if (/^gemini-3/.test(model)) generationConfig.thinkingConfig = { thinkingLevel: 'minimal' };
   }
 
   try {
-    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:generateContent`, {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(model)}:streamGenerateContent?alt=sse`, {
       method: 'POST',
       signal: ctl.signal,
-      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key }, // klíč mimo URL
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: buildJarvisSystemInstruction() }] },
         contents,
@@ -450,52 +494,93 @@ async function callGemini(contents, { json = false, temperature = 0.6, noThinkin
       const e = await res.json().catch(() => ({}));
       const msg = e?.error?.message || `HTTP ${res.status}`;
       if (generationConfig.thinkingConfig && /think/i.test(msg)) {
-        return callGemini(contents, { json, temperature, noThinking: true });
+        return callGemini(contents, { temperature, noThinking: true, onText });
       }
       throw new Error(res.status === 429 ? 'Limit free tieru vyčerpán, zkuste to za chvíli.' : msg);
     }
-    const data = await res.json();
-    const text = (data?.candidates?.[0]?.content?.parts || [])
-      .filter(p => p.text && !p.thought).map(p => p.text).join('').trim();
-    if (!text) {
-      const block = data?.promptFeedback?.blockReason;
-      throw new Error(block ? `Zablokováno (${block})` : 'Prázdná odpověď modelu');
+
+    const reader = res.body.getReader();
+    const dec = new TextDecoder();
+    let buf = '', full = '', block = '';
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      buf += dec.decode(value, { stream: true });
+      let i;
+      while ((i = buf.search(/\r?\n\r?\n/)) !== -1) {
+        const evt = buf.slice(0, i);
+        buf = buf.slice(i).replace(/^\r?\n\r?\n/, '');
+        for (const line of evt.split(/\r?\n/)) {
+          if (!line.startsWith('data:')) continue;
+          try {
+            const j = JSON.parse(line.slice(5));
+            block = j?.promptFeedback?.blockReason || block;
+            const t = (j?.candidates?.[0]?.content?.parts || [])
+              .filter(x => x.text && !x.thought).map(x => x.text).join('');
+            if (t) { full += t; onText(full); }
+          } catch (e) {}
+        }
+      }
     }
-    return text;
+    if (!full.trim()) throw new Error(block ? `Zablokováno (${block})` : 'Prázdná odpověď modelu');
+    return full;
   } finally {
     clearTimeout(timer);
     if (geminiAbort === ctl) geminiAbort = null;
   }
 }
 
+// bez značek [CMD:...] (i nedokončených), markdownu a úvodních mezer
+function cleanReply(t) {
+  return t.replace(/\[CMD:[A-Z0-9_:]*\]/g, '').replace(/\[[^\]]*$/, '')
+    .replace(/[*_`#>]/g, '').replace(/^\s+/, '');
+}
+
+// hlasový vstup: model vrací "PŘEPIS: ... ODPOVĚĎ: ..."
+function splitAudioReply(full) {
+  const a = /ODPOVĚĎ:\s*/i.exec(full);
+  const t = /PŘEPIS:\s*([\s\S]*?)(?=\s*ODPOVĚĎ:|$)/i.exec(full);
+  return { transcript: t ? t[1].trim() : '', reply: a ? full.slice(a.index + a[0].length) : (t ? '' : full) };
+}
+
 async function runJarvis(userParts, label, isAudio) {
   const id = ++jarvisReq;
+  const speaker = createSpeaker(); // zároveň zastaví předchozí řeč
   state.jarvisStatus = 'THINKING';
   state.jarvisResponse = `Komunikuji s ${getActiveModel()}...`;
+  const parse = (t) => isAudio ? splitAudioReply(t) : { transcript: label, reply: t };
   try {
-    const raw = await callGemini(
+    const full = await callGemini(
       [...state.chatHistory, { role: 'user', parts: userParts }],
-      { json: isAudio, temperature: isAudio ? 0.5 : 0.6 }
+      {
+        temperature: isAudio ? 0.5 : 0.6,
+        onText: (t) => { // text se zobrazuje i mluví už během streamu
+          if (id !== jarvisReq) return;
+          const { transcript, reply } = parse(t);
+          if (isAudio && transcript) state.jarvisUserTranscript = transcript;
+          const shown = cleanReply(reply);
+          if (shown.trim()) { state.jarvisResponse = shown.trim(); speaker.feed(shown); }
+        }
+      }
     );
     if (id !== jarvisReq) return;
-    let transcript = label, reply = raw;
-    if (isAudio) {
-      try { const j = JSON.parse(raw); transcript = j.transcript || label; reply = j.reply || raw; } catch (e) {}
-      state.jarvisUserTranscript = transcript;
-    }
-    const clean = processJarvisCommands(reply).replace(/[*_`#>]/g, '').trim() || 'Rozkaz proveden, pane.';
+    const { transcript, reply } = parse(full);
+    if (isAudio) state.jarvisUserTranscript = transcript || label;
+    processJarvisCommands(reply);
+    const spoken = cleanReply(reply);
+    const clean = spoken.trim() || 'Rozkaz proveden, pane.';
     // historie vždy v párech user/model a začíná rolí user (Gemini to vyžaduje)
     state.chatHistory = [
       ...state.chatHistory,
-      { role: 'user', parts: [{ text: transcript }] },
+      { role: 'user', parts: [{ text: transcript || label }] },
       { role: 'model', parts: [{ text: clean }] }
     ].slice(-8);
     state.jarvisResponse = clean;
-    state.jarvisStatus = 'STANDBY';
-    speakJarvis(clean);
+    speaker.finish(spoken.trim() ? spoken : clean);
   } catch (err) {
     if (id !== jarvisReq) return;
     console.error('Gemini error:', err);
+    stopSpeaking();
     state.jarvisStatus = 'ERROR';
     if (err.message === 'NO_KEY') {
       state.jarvisResponse = 'Pane, nemáte zadaný Gemini API klíč. Zadejte ho na úvodní obrazovce.';
@@ -562,7 +647,7 @@ async function askJarvisWithAudio(blob, mime) {
   }
   return runJarvis([
     { inlineData: { mimeType: type, data } },
-    { text: 'Přepiš hlasový pokyn pilota a odpověz na něj. Vrať JSON {"transcript": "...", "reply": "..."}.' }
+    { text: 'Odpověz přesně v tomto formátu (dvě řádky):\nPŘEPIS: <doslovný přepis hlasového pokynu pilota>\nODPOVĚĎ: <tvoje odpověď>' }
   ], '[HLASOVÝ VSTUP]', true);
 }
 
