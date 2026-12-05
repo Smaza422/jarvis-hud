@@ -227,6 +227,117 @@ btnSaveApi.addEventListener('click', () => {
   audio.playModeSwitch();
 });
 
+// --- HLASOVÝ VÝSTUP (Gemini TTS + fallback na hlas prohlížeče) ---
+const STORAGE_KEY_VOICE = 'mark7_voice_cfg';
+const voiceCfg = Object.assign(
+  { mode: 'gemini', voice: 'Charon', model: 'gemini-3.1-flash-tts-preview' },
+  (() => { try { return JSON.parse(localStorage.getItem(STORAGE_KEY_VOICE)) || {}; } catch (e) { return {}; } })()
+);
+[['voice-mode', 'mode'], ['voice-name', 'voice'], ['tts-model', 'model']].forEach(([id, k]) => {
+  const el = document.getElementById(id);
+  if (!Array.from(el.options).some(o => o.value === voiceCfg[k])) {
+    el.add(new Option(voiceCfg[k], voiceCfg[k]));
+  }
+  el.value = voiceCfg[k];
+  el.addEventListener('change', () => {
+    voiceCfg[k] = el.value;
+    try { localStorage.setItem(STORAGE_KEY_VOICE, JSON.stringify(voiceCfg)); } catch (e) {}
+  });
+});
+document.getElementById('btn-test-voice').addEventListener('click', () => {
+  audio.init();
+  speakJarvis('Systémy Mark VII jsou připraveny, pane.');
+});
+
+let ttsReq = 0;
+let ttsSource = null;
+
+function stopSpeaking() {
+  ttsReq++;
+  try { ttsSource?.stop(); } catch (e) {}
+  ttsSource = null;
+  try { window.speechSynthesis?.cancel(); } catch (e) {}
+  if (state.jarvisStatus === 'SPEAKING') state.jarvisStatus = 'STANDBY';
+}
+
+async function fetchGeminiTts(text) {
+  const key = getActiveApiKey();
+  if (!key) throw new Error('NO_KEY');
+  const ctl = new AbortController();
+  const timer = setTimeout(() => ctl.abort(), 25000);
+  try {
+    const res = await fetch(`https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(voiceCfg.model)}:generateContent`, {
+      method: 'POST',
+      signal: ctl.signal,
+      headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
+      body: JSON.stringify({
+        contents: [{ parts: [{ text: `Say in Czech, in a calm, confident, slightly dry butler-like tone: ${text}` }] }],
+        generationConfig: {
+          responseModalities: ['AUDIO'],
+          speechConfig: { voiceConfig: { prebuiltVoiceConfig: { voiceName: voiceCfg.voice } } }
+        }
+      })
+    });
+    if (!res.ok) {
+      const e = await res.json().catch(() => ({}));
+      throw new Error(e?.error?.message || `HTTP ${res.status}`);
+    }
+    const data = await res.json();
+    const part = data?.candidates?.[0]?.content?.parts?.find(x => x.inlineData?.data);
+    if (!part) throw new Error('TTS nevrátilo audio');
+    const rate = Number(/rate=(\d+)/.exec(part.inlineData.mimeType || '')?.[1]) || 24000;
+    return { b64: part.inlineData.data, rate };
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+// Gemini TTS vrací surové PCM 16-bit mono (typicky 24 kHz)
+function playPcm(b64, rate, id) {
+  audio.init();
+  const bin = atob(b64);
+  const n = bin.length >> 1;
+  const buf = audio.ctx.createBuffer(1, n, rate);
+  const ch = buf.getChannelData(0);
+  for (let i = 0; i < n; i++) {
+    let v = (bin.charCodeAt(2 * i + 1) << 8) | bin.charCodeAt(2 * i);
+    if (v & 0x8000) v -= 0x10000;
+    ch[i] = v / 32768;
+  }
+  const src = audio.ctx.createBufferSource();
+  src.buffer = buf;
+  src.connect(audio.ctx.destination);
+  src.onended = () => {
+    if (id !== ttsReq) return;
+    ttsSource = null;
+    if (state.jarvisStatus === 'SPEAKING') state.jarvisStatus = 'STANDBY';
+  };
+  ttsSource = src;
+  state.jarvisStatus = 'SPEAKING';
+  src.start();
+}
+
+async function speakJarvis(text) {
+  if (!text) return;
+  stopSpeaking();
+  const id = ttsReq;
+  if (voiceCfg.mode === 'mute') return;
+  if (voiceCfg.mode === 'gemini' && getActiveApiKey()) {
+    try {
+      state.jarvisStatus = 'THINKING'; // generuje se hlas
+      const { b64, rate } = await fetchGeminiTts(text);
+      if (id !== ttsReq) return;
+      playPcm(b64, rate, id);
+      return;
+    } catch (e) {
+      console.warn('Gemini TTS selhalo, používám hlas prohlížeče:', e);
+      if (id !== ttsReq) return;
+      state.jarvisStatus = 'STANDBY';
+    }
+  }
+  speakBrowser(text);
+}
+
 // --- J.A.R.V.I.S. AI ENGINE ---
 let czVoice = null;
 function pickVoice() {
@@ -238,7 +349,7 @@ if ('speechSynthesis' in window) {
   window.speechSynthesis.addEventListener?.('voiceschanged', pickVoice);
 }
 
-function speakJarvis(text) {
+function speakBrowser(text) {
   if (!('speechSynthesis' in window) || !text) return;
   try {
     window.speechSynthesis.cancel();
@@ -544,7 +655,7 @@ async function toggleVoiceListening() {
   if (isRecordingAudio) return toggleAudioFallbackRecording();
   if (!recognition) return toggleAudioFallbackRecording(); // Quest Browser apod.
   if (isListening) { recognition.stop(); return; }
-  try { window.speechSynthesis?.cancel(); } catch (e) {}
+  stopSpeaking();
   try { recognition.start(); } catch (e) { await toggleAudioFallbackRecording(); }
 }
 
@@ -1299,7 +1410,7 @@ async function startXRSession(mode) {
       vrEnvironment.visible = false;
       scene.background = null;
       state.isVRMode = false;
-      try { window.speechSynthesis?.cancel(); } catch (e) {}
+      stopSpeaking();
     });
   } catch (err) {
     console.error(err);
@@ -1316,7 +1427,7 @@ function exitPreview() {
   vrEnvironment.visible = false;
   scene.background = null;
   state.isVRMode = false;
-  try { window.speechSynthesis?.cancel(); } catch (e) {}
+  stopSpeaking();
 }
 
 btnDesktop.addEventListener('click', async () => {

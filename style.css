@@ -120,7 +120,17 @@ h1 {
 
 .api-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 8px;
+}
+
+.api-row + .api-row {
+  margin-top: 8px;
+}
+
+.api-row select {
+  flex: 1;
+  min-width: 120px;
 }
 
 .api-row input {

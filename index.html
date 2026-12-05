@@ -17,7 +17,7 @@
 <body>
   <div id="overlay">
     <div class="boot-panel">
-      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.4</div>
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.5</div>
       <h1>MARK VII HUD</h1>
       <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas, Garmin 965 BLE & Gemini J.A.R.V.I.S.</p>
       
@@ -40,6 +40,27 @@
           </select>
           <button id="btn-save-api" class="secondary-btn small-btn" type="button">ULOŽIT</button>
         </div>
+        <div class="api-row">
+          <select id="voice-mode" title="Hlasový výstup">
+            <option value="gemini">HLAS: Gemini TTS</option>
+            <option value="browser">HLAS: prohlížeč</option>
+            <option value="mute">HLAS: vypnuto</option>
+          </select>
+          <select id="voice-name" title="Hlas Gemini TTS">
+            <option value="Charon">Charon (informativní)</option>
+            <option value="Orus">Orus (rázný)</option>
+            <option value="Kore">Kore (pevný)</option>
+            <option value="Algenib">Algenib (chraplavý)</option>
+            <option value="Fenrir">Fenrir (živý)</option>
+            <option value="Puck">Puck (veselý)</option>
+          </select>
+          <select id="tts-model" title="Model pro syntézu řeči">
+            <option value="gemini-3.1-flash-tts-preview">gemini-3.1-flash-tts-preview</option>
+            <option value="gemini-2.5-flash-preview-tts">gemini-2.5-flash-preview-tts</option>
+          </select>
+          <button id="btn-test-voice" class="secondary-btn small-btn" type="button">TEST HLASU</button>
+        </div>
+        <div class="api-hint">Hlas Gemini TTS používá stejný klíč (free tier má limity); při chybě se automaticky použije hlas prohlížeče.</div>
         <div class="api-hint">Klíč nikdy neopustí tvůj prohlížeč (jde jen přímo na generativelanguage.googleapis.com).</div>
       </div>
 
