@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MARK VII // TACTICAL HUD (WebXR + BLE HR)</title>
+  <title>MARK VII // TACTICAL HUD (WebXR + BLE HR + J.A.R.V.I.S. AI)</title>
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
     {
@@ -17,24 +17,39 @@
 <body>
   <div id="overlay">
     <div class="boot-panel">
-      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v2.0</div>
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.0</div>
       <h1>MARK VII HUD</h1>
-      <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas & Garmin Forerunner 965 BLE Biometrie</p>
+      <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas, Garmin 965 BLE & Gemini J.A.R.V.I.S.</p>
       
       <div class="status-grid">
         <div class="status-item"><span>WEBXR:</span> <span id="xr-status">KONTROLA...</span></div>
         <div class="status-item"><span>PASSTHROUGH:</span> <span id="ar-status">KONTROLA...</span></div>
         <div class="status-item"><span>GARMIN 965 HR:</span> <span id="ble-status">ODPOJENO</span></div>
-        <div class="status-item"><span>MAGNETOMETR / IMU:</span> <span id="compass-status">READY</span></div>
+        <div class="status-item"><span>J.A.R.V.I.S. AI:</span> <span id="ai-status">CHYBÍ API KLÍČ</span></div>
+      </div>
+
+      <div class="api-box">
+        <label for="gemini-api-key">GEMINI API KLÍČ (ULOŽÍ SE POUZE LOKÁLNĚ DO TVÉHO PROHLÍŽEČE):</label>
+        <div class="api-row">
+          <input type="password" id="gemini-api-key" placeholder="AIzaSy..." autocomplete="off">
+          <select id="gemini-model" title="Výběr free-tier modelu">
+            <option value="gemini-3.8-flash">gemini-3.8-flash (Free)</option>
+            <option value="gemini-4-hydrogen">gemini-4-hydrogen (Free)</option>
+            <option value="gemini-3.6-flash">gemini-3.6-flash (Free)</option>
+            <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (Free)</option>
+          </select>
+          <button id="btn-save-api" class="secondary-btn small-btn">ULOŽIT</button>
+        </div>
+        <div class="api-hint">Klíč nikdy neopustí tvůj prohlížeč (jde jen přímo na generativelanguage.googleapis.com).</div>
       </div>
 
       <div class="controls-info">
-        <h3>PŘIPOJENÍ HODINEK & OVLÁDÁNÍ:</h3>
+        <h3>OVLÁDÁNÍ J.A.R.V.I.S.E & OBLEKU:</h3>
         <ul>
-          <li><strong>Garmin Forerunner 965:</strong> Na hodinkách zapni <em>Nastavení → Snímače a příslušenství → Tep na zápěstí → Vysílání srdečního tepu</em>, pak klikni níže na připojení BLE.</li>
+          <li><strong>Hlasový dotaz J.A.R.V.I.S.ovi:</strong> Stiskni <strong>Tlačítko A / X</strong> na ovladači Questu (nebo klávesu <strong>V</strong> na PC), mluv česky a J.A.R.V.I.S. ti odpoví hlasem i textem přímo v HUDu (zná i tvůj tep, azimut a režim!).</li>
           <li><strong>Levý Trigger / Pinch (klávesa M):</strong> Přepínání režimů (RECON / COMBAT / FLIGHT / SCAN)</li>
           <li><strong>Pravý Trigger / Pinch (Mezerník):</strong> Zaměření cíle (Target Lock) + Repulsor Pulse</li>
-          <li><strong>Kalibrace Severu (klávesa C nebo stisk páčky):</strong> Nastaví aktuální směr pohledu jako 0° (Sever) nebo použije magnetometr</li>
+          <li><strong>Boční tlačítko Grip / Squeeze (klávesa C):</strong> Kalibrace Severu (0° N)</li>
         </ul>
       </div>
 
@@ -45,8 +60,14 @@
         <button id="btn-enter-vr" class="secondary-btn" disabled>SPUSTIT SIMULACI (VR)</button>
         <button id="btn-desktop-preview" class="ghost-btn">NÁHLED NA MONITORU (3D)</button>
       </div>
-      <p class="note">Poznámka: Web Bluetooth i WebXR vyžadují HTTPS (např. Netlify Drop). V Meta Quest Browseru spáruj hodinky tlačítkem výše ještě před vstupem do AR/VR.</p>
     </div>
+  </div>
+
+  <!-- Plovoucí lišta pro rychlý textový/hlasový dotaz na PC i v prohlížeči -->
+  <div id="desktop-jarvis-bar" class="hidden">
+    <button id="btn-mic-desktop" title="Mluvit s J.A.R.V.I.S.em (V)">🎤 MLUVIT (V)</button>
+    <input type="text" id="jarvis-text-input" placeholder="Zeptej se J.A.R.V.I.S.e (např. 'Jaký mám tep a azimut?' nebo 'Přepni do bojového režimu')...">
+    <button id="btn-send-jarvis">ODESLAT</button>
   </div>
 
   <script type="module" src="app.js"></script>
