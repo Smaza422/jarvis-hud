@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>MARK VII // TACTICAL HUD (WebXR)</title>
+  <title>MARK VII // TACTICAL HUD (WebXR + BLE HR)</title>
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
     {
@@ -17,32 +17,35 @@
 <body>
   <div id="overlay">
     <div class="boot-panel">
-      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE</div>
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v2.0</div>
       <h1>MARK VII HUD</h1>
-      <p class="subtitle">WebXR Passthrough & Spatial Head-Locked Telemetry pro Meta Quest 2</p>
+      <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas & Garmin Forerunner 965 BLE Biometrie</p>
       
       <div class="status-grid">
         <div class="status-item"><span>WEBXR:</span> <span id="xr-status">KONTROLA...</span></div>
         <div class="status-item"><span>PASSTHROUGH:</span> <span id="ar-status">KONTROLA...</span></div>
-        <div class="status-item"><span>HAND TRACKING:</span> <span>AKTIVNÍ</span></div>
-        <div class="status-item"><span>VOICE/AUDIO:</span> <span>SYNTH READY</span></div>
+        <div class="status-item"><span>GARMIN 965 HR:</span> <span id="ble-status">ODPOJENO</span></div>
+        <div class="status-item"><span>MAGNETOMETR / IMU:</span> <span id="compass-status">READY</span></div>
       </div>
 
       <div class="controls-info">
-        <h3>OVLÁDÁNÍ V QUESTU:</h3>
+        <h3>PŘIPOJENÍ HODINEK & OVLÁDÁNÍ:</h3>
         <ul>
-          <li><strong>Levý Trigger / Pinch:</strong> Přepínání režimů (RECON / COMBAT / FLIGHT / SCAN)</li>
-          <li><strong>Pravý Trigger / Pinch:</strong> Zaměření cíle (Target Lock) + Repulsor Pulse</li>
-          <li><strong>Pohyb hlavy:</strong> Dynamický umělý horizont, kompas a setrvačnost HUDu</li>
+          <li><strong>Garmin Forerunner 965:</strong> Na hodinkách zapni <em>Nastavení → Snímače a příslušenství → Tep na zápěstí → Vysílání srdečního tepu</em>, pak klikni níže na připojení BLE.</li>
+          <li><strong>Levý Trigger / Pinch (klávesa M):</strong> Přepínání režimů (RECON / COMBAT / FLIGHT / SCAN)</li>
+          <li><strong>Pravý Trigger / Pinch (Mezerník):</strong> Zaměření cíle (Target Lock) + Repulsor Pulse</li>
+          <li><strong>Kalibrace Severu (klávesa C nebo stisk páčky):</strong> Nastaví aktuální směr pohledu jako 0° (Sever) nebo použije magnetometr</li>
         </ul>
       </div>
 
       <div id="button-container">
+        <button id="btn-connect-ble" class="ble-btn">PŘIPOJIT GARMIN 965 (BLUETOOTH HR)</button>
+        <button id="btn-calibrate-north" class="secondary-btn">KALIBROVAT SEVER (0° N)</button>
         <button id="btn-enter-ar" class="primary-btn" disabled>SPUSTIT PASSTHROUGH HUD (AR)</button>
         <button id="btn-enter-vr" class="secondary-btn" disabled>SPUSTIT SIMULACI (VR)</button>
         <button id="btn-desktop-preview" class="ghost-btn">NÁHLED NA MONITORU (3D)</button>
       </div>
-      <p class="note">Poznámka: WebXR na Questu vyžaduje HTTPS (např. Netlify, GitHub Pages nebo localhost přes ADB).</p>
+      <p class="note">Poznámka: Web Bluetooth i WebXR vyžadují HTTPS (např. Netlify Drop). V Meta Quest Browseru spáruj hodinky tlačítkem výše ještě před vstupem do AR/VR.</p>
     </div>
   </div>
 
