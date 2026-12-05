@@ -1,6 +1,5 @@
 import * as THREE from 'three';
 
-// --- KONFIGURACE A STAV SYSTÉMU ---
 const MODES = ['RECON', 'COMBAT', 'FLIGHT', 'SCAN'];
 const PALETTES = {
   RECON:  { primary: '#38bdf8', secondary: '#0284c7', accent: '#e0f2fe', bg: 'rgba(10, 22, 36, 0.24)' },
@@ -20,7 +19,6 @@ const state = {
   arcPower: 98.4,
   suitIntegrity: 100,
 
-  // Kompas & Gyroskop
   heading: 0,
   rawYawDeg: 0,
   northOffsetDeg: 0,
@@ -33,29 +31,25 @@ const state = {
   angularVelDeg: 0,
   gyroRate: { x: 0, y: 0, z: 0 },
 
-  // Garmin Forerunner 965 BLE
   bleConnected: false,
   bleDeviceName: '',
   heartRate: 0,
   rrIntervals: [],
   beatPulse: 0,
 
-  // J.A.R.V.I.S. AI (Gemini API)
+  micGranted: false,
   apiKey: localStorage.getItem(STORAGE_KEY_API) || '',
-  model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3.8-flash',
-  jarvisStatus: 'STANDBY', // STANDBY | LISTENING | THINKING | SPEAKING | ERROR
+  model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-2.5-flash',
+  jarvisStatus: 'STANDBY',
   jarvisUserTranscript: '',
-  jarvisResponse: 'Systémy Mark VII připraveny, pane. Stiskněte tlačítko A/X nebo [V] pro hlasový příkaz.',
+  jarvisResponse: 'Systémy Mark VII připraveny, pane. Klikněte na POVOLIT MIKROFON nebo zadejte dotaz.',
   chatHistory: [],
-  voiceWavePhase: 0,
 
-  // Taktické prvky
   targetLocked: false,
   pulseActive: 0,
   isVRMode: false
 };
 
-// --- ZVUKOVÝ SYNTETIZÁTOR (WEB AUDIO API) ---
 class HudAudio {
   constructor() {
     this.ctx = null;
@@ -118,58 +112,163 @@ class HudAudio {
 }
 const audio = new HudAudio();
 
-// --- SPRÁVA API KLÍČE (POUZE LOKÁLNĚ V PROHLÍŽEČI) ---
+// --- EXPLICITNÍ ŽÁDOST O MIKROFON (getUserMedia + Permissions API) ---
+const micStatusEl = document.getElementById('mic-status');
+const btnRequestMic = document.getElementById('btn-request-mic');
+let activeMicStream = null;
+
+async function requestMicrophonePermission() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    micStatusEl.textContent = 'NEDOSTUPNÉ (HTTPS?)';
+    state.jarvisStatus = 'ERROR';
+    state.jarvisResponse = 'Prohlížeč neumožňuje přístup k mikrofonu (vyžadováno HTTPS a povolený mikrofon).';
+    return;
+  }
+
+  try {
+    micStatusEl.textContent = 'ŽÁDÁM O POVOLENÍ...';
+    const stream = await navigator.mediaDevices.getUserMedia({
+      audio: {
+        echoCancellation: true,
+        noiseSuppression: true,
+        autoGainControl: true
+      }
+    });
+
+    if (activeMicStream) {
+      activeMicStream.getTracks().forEach(t => t.stop());
+    }
+    activeMicStream = stream;
+
+    state.micGranted = true;
+    micStatusEl.textContent = 'POVOLENO (ONLINE)';
+    micStatusEl.classList.add('connected');
+    btnRequestMic.textContent = 'MIKROFON POVOLEN ✓';
+    state.jarvisStatus = 'STANDBY';
+    state.jarvisResponse = 'Mikrofon povolen, pane. Stiskněte [V] nebo tlačítko A/X a mluvte.';
+    audio.playMicStart();
+  } catch (err) {
+    console.error('getUserMedia error:', err);
+    state.micGranted = false;
+    micStatusEl.classList.remove('connected');
+    if (err.name === 'NotAllowedError' || err.name === 'PermissionDeniedError') {
+      micStatusEl.textContent = 'ZAMÍTNUTO / BLOKOVÁNO';
+      state.jarvisResponse = 'Přístup k mikrofonu byl zamítnut. Povolte mikrofon u adresního řádku prohlížeče a klikněte znovu.';
+    } else if (err.name === 'NotFoundError') {
+      micStatusEl.textContent = 'ŽÁDNÝ MIKROFON';
+      state.jarvisResponse = 'Zařízení nenašlo žádný mikrofon.';
+    } else {
+      micStatusEl.textContent = 'CHYBA MIKROFONU';
+      state.jarvisResponse = `Chyba mikrofonu: ${err.message}`;
+    }
+    state.jarvisStatus = 'ERROR';
+  }
+}
+
+btnRequestMic.addEventListener('click', requestMicrophonePermission);
+
+async function checkInitialMicPermission() {
+  if (navigator.permissions && navigator.permissions.query) {
+    try {
+      const res = await navigator.permissions.query({ name: 'microphone' });
+      if (res.state === 'granted') {
+        state.micGranted = true;
+        micStatusEl.textContent = 'POVOLENO (ONLINE)';
+        micStatusEl.classList.add('connected');
+        btnRequestMic.textContent = 'MIKROFON POVOLEN ✓';
+      } else if (res.state === 'denied') {
+        micStatusEl.textContent = 'ZABLOKOVÁNO';
+      }
+      res.onchange = () => {
+        if (res.state === 'granted') {
+          state.micGranted = true;
+          micStatusEl.textContent = 'POVOLENO (ONLINE)';
+          micStatusEl.classList.add('connected');
+          btnRequestMic.textContent = 'MIKROFON POVOLEN ✓';
+        } else if (res.state === 'denied') {
+          state.micGranted = false;
+          micStatusEl.textContent = 'ZABLOKOVÁNO';
+          micStatusEl.classList.remove('connected');
+        }
+      };
+    } catch (e) {}
+  }
+}
+checkInitialMicPermission();
+
+// --- SPRÁVA API KLÍČE ---
 const apiKeyInput = document.getElementById('gemini-api-key');
 const modelSelect = document.getElementById('gemini-model');
 const btnSaveApi = document.getElementById('btn-save-api');
-const aiStatusEl = document.getElementById('ai-status');
+
+function getActiveApiKey() {
+  const typed = apiKeyInput.value.trim();
+  if (typed) {
+    state.apiKey = typed;
+    localStorage.setItem(STORAGE_KEY_API, typed);
+  }
+  return state.apiKey;
+}
+
+function getActiveModel() {
+  const sel = modelSelect.value;
+  if (sel) {
+    state.model = sel;
+    localStorage.setItem(STORAGE_KEY_MODEL, sel);
+  }
+  return state.model;
+}
 
 function refreshApiStatusUI() {
-  apiKeyInput.value = state.apiKey;
-  modelSelect.value = state.model;
-  if (state.apiKey && state.apiKey.startsWith('AIza')) {
-    aiStatusEl.textContent = `READY (${state.model})`;
-    aiStatusEl.classList.add('connected');
-  } else if (state.apiKey) {
-    aiStatusEl.textContent = 'KLÍČ ULOŽEN';
-    aiStatusEl.classList.add('connected');
-  } else {
-    aiStatusEl.textContent = 'CHYBÍ API KLÍČ';
-    aiStatusEl.classList.remove('connected');
+  if (state.apiKey) apiKeyInput.value = state.apiKey;
+  if (state.model) {
+    const exists = Array.from(modelSelect.options).some(o => o.value === state.model);
+    if (!exists && state.model) {
+      const opt = document.createElement('option');
+      opt.value = state.model;
+      opt.textContent = state.model;
+      modelSelect.appendChild(opt);
+    }
+    modelSelect.value = state.model;
   }
 }
 refreshApiStatusUI();
 
-btnSaveApi.addEventListener('click', () => {
+apiKeyInput.addEventListener('input', () => {
   state.apiKey = apiKeyInput.value.trim();
-  state.model = modelSelect.value;
   localStorage.setItem(STORAGE_KEY_API, state.apiKey);
+});
+
+modelSelect.addEventListener('change', () => {
+  state.model = modelSelect.value;
   localStorage.setItem(STORAGE_KEY_MODEL, state.model);
-  refreshApiStatusUI();
+});
+
+btnSaveApi.addEventListener('click', () => {
+  getActiveApiKey();
+  getActiveModel();
   audio.playModeSwitch();
 });
 
-// --- J.A.R.V.I.S. AI ENGINE (GEMINI API + HLASOVÉ ROZPOZNÁVÁNÍ + TTS) ---
+// --- J.A.R.V.I.S. AI ENGINE ---
 function speakJarvis(text) {
   if (!('speechSynthesis' in window)) return;
-  window.speechSynthesis.cancel();
-  const utter = new SpeechSynthesisUtterance(text);
-  utter.lang = 'cs-CZ';
-  utter.rate = 1.04;
-  utter.pitch = 0.92; // Mírně hlubší hlas pro J.A.R.V.I.S.e
-
-  const voices = window.speechSynthesis.getVoices();
-  const csVoice = voices.find(v => v.lang.toLowerCase().includes('cs'));
-  if (csVoice) utter.voice = csVoice;
-
-  utter.onstart = () => { state.jarvisStatus = 'SPEAKING'; };
-  utter.onend = () => { state.jarvisStatus = 'STANDBY'; };
-  utter.onerror = () => { state.jarvisStatus = 'STANDBY'; };
-
-  window.speechSynthesis.speak(utter);
+  try {
+    window.speechSynthesis.cancel();
+    const utter = new SpeechSynthesisUtterance(text);
+    utter.lang = 'cs-CZ';
+    utter.rate = 1.04;
+    utter.pitch = 0.92;
+    const voices = window.speechSynthesis.getVoices();
+    const csVoice = voices.find(v => v.lang.toLowerCase().includes('cs'));
+    if (csVoice) utter.voice = csVoice;
+    utter.onstart = () => { state.jarvisStatus = 'SPEAKING'; };
+    utter.onend = () => { state.jarvisStatus = 'STANDBY'; };
+    utter.onerror = () => { state.jarvisStatus = 'STANDBY'; };
+    window.speechSynthesis.speak(utter);
+  } catch (e) {}
 }
 
-// Vykonání příkazů z odpovědi J.A.R.V.I.S.e (např. [CMD:MODE:COMBAT])
 function processJarvisCommands(rawText) {
   let cleanText = rawText;
   const cmdRegex = /\[CMD:([A-Z0-9_:]+)\]/g;
@@ -206,8 +305,11 @@ async function askJarvis(userPrompt) {
   const prompt = userPrompt.trim();
   state.jarvisUserTranscript = prompt;
 
-  if (!state.apiKey) {
-    const msg = 'Pane, nemáte zadaný Gemini API klíč. Vložte ho prosím na úvodní obrazovce.';
+  const key = getActiveApiKey();
+  const activeModel = getActiveModel();
+
+  if (!key) {
+    const msg = 'Pane, nemáte zadaný Gemini API klíč. Zadejte ho do pole na úvodní obrazovce.';
     state.jarvisResponse = msg;
     state.jarvisStatus = 'ERROR';
     speakJarvis(msg);
@@ -215,39 +317,35 @@ async function askJarvis(userPrompt) {
   }
 
   state.jarvisStatus = 'THINKING';
-  state.jarvisResponse = 'Analyzuji požadavek...';
+  state.jarvisResponse = `Komunikuji s ${activeModel}...`;
 
   const normHeading = Math.round(((state.heading % 360) + 360) % 360) % 360;
   const hrText = state.bleConnected && state.heartRate > 0 ? `${state.heartRate} BPM` : 'nepřipojeno';
 
-  const systemInstruction = `Jsi J.A.R.V.I.S., palubní umělá inteligence obleku Mark VII. Odpovídej česky, stručně, věcně, jako britský komorník oslovující uživatele "pane" (bez markdown hvězdiček, max 2–3 krátké věty, protože se text čte hlasem v HUDu).
-Aktuální živá telemetrie obleku:
+  const systemInstruction = `Jsi J.A.R.V.I.S., palubní umělá inteligence obleku Mark VII. Odpovídej česky, stručně, věcně, oslovuj "pane" (bez hvězdiček a markdownu, max 2-3 krátké věty).
+Aktuální telemetrie:
 - Režim HUDu: ${state.mode}
-- Srdeční tep pilota (Garmin 965): ${hrText}
+- Tep pilota (Garmin 965): ${hrText}
 - Azimut kompasu: ${normHeading}° (${getCardinalDirection(normHeading)})
-- Náklon hlavy (Pitch / Roll): ${state.pitchDeg.toFixed(1)}° / ${state.rollDeg.toFixed(1)}°
+- Náklon hlavy: Pitch ${state.pitchDeg.toFixed(1)}°, Roll ${state.rollDeg.toFixed(1)}°
 - Zaměření cíle: ${state.targetLocked ? 'AKTIVNÍ' : 'NEAKTIVNÍ'}
-- Výkon Arc reaktoru: ${state.arcPower.toFixed(1)}%
 
-Pokud uživatel požádá o změnu systému obleku, přidej na úplný konec odpovědi příslušný řídicí tag:
-- Přepnutí režimu: [CMD:MODE:RECON], [CMD:MODE:COMBAT], [CMD:MODE:FLIGHT] nebo [CMD:MODE:SCAN]
-- Zaměření cíle: [CMD:LOCK:ON] nebo zrušení [CMD:LOCK:OFF]
-- Výstřel repulzorů: [CMD:REPULSOR]
-- Kalibrace severu: [CMD:CALIBRATE_NORTH]`;
+Pro ovládání obleku přidej na konec tag:
+[CMD:MODE:RECON], [CMD:MODE:COMBAT], [CMD:MODE:FLIGHT], [CMD:MODE:SCAN], [CMD:LOCK:ON], [CMD:LOCK:OFF], [CMD:REPULSOR], [CMD:CALIBRATE_NORTH]`;
 
-  state.chatHistory.push({ role: 'user', parts: [{ text: prompt }] });
-  if (state.chatHistory.length > 10) {
-    state.chatHistory = state.chatHistory.slice(-10);
-  }
+  const requestContents = [
+    ...state.chatHistory,
+    { role: 'user', parts: [{ text: prompt }] }
+  ].slice(-10);
 
   try {
-    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(state.model)}:generateContent?key=${encodeURIComponent(state.apiKey)}`;
+    const url = `https://generativelanguage.googleapis.com/v1beta/models/${encodeURIComponent(activeModel)}:generateContent?key=${encodeURIComponent(key)}`;
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({
         systemInstruction: { parts: [{ text: systemInstruction }] },
-        contents: state.chatHistory,
+        contents: requestContents,
         generationConfig: {
           temperature: 0.6,
           maxOutputTokens: 220
@@ -261,21 +359,25 @@ Pokud uživatel požádá o změnu systému obleku, přidej na úplný konec odp
     }
 
     const data = await response.json();
-    const rawReply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Omlouvám se pane, nedostal jsem žádnou odpověď.';
+    const rawReply = data?.candidates?.[0]?.content?.parts?.[0]?.text || 'Omlouvám se pane, prázdná odpověď.';
     const cleanReply = processJarvisCommands(rawReply);
 
+    state.chatHistory.push({ role: 'user', parts: [{ text: prompt }] });
     state.chatHistory.push({ role: 'model', parts: [{ text: cleanReply }] });
+    if (state.chatHistory.length > 10) {
+      state.chatHistory = state.chatHistory.slice(-10);
+    }
+
     state.jarvisResponse = cleanReply;
     state.jarvisStatus = 'STANDBY';
     speakJarvis(cleanReply);
   } catch (err) {
     console.error('Gemini API Error:', err);
     state.jarvisStatus = 'ERROR';
-    state.jarvisResponse = `Chyba spojení s Gemini API: ${err.message}`;
+    state.jarvisResponse = `Chyba API (${activeModel}): ${err.message}`;
   }
 }
 
-// Hlasové rozpoznávání (Web Speech API - funguje v Meta Quest Browseru i v Chrome)
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
 let recognition = null;
 let isListening = false;
@@ -313,7 +415,11 @@ if (SpeechRecognition) {
     isListening = false;
     btnMicDesktop.classList.remove('listening');
     state.jarvisStatus = 'ERROR';
-    state.jarvisResponse = `Chyba mikrofonu: ${event.error}. Zkontroluj oprávnění mikrofonu pro prohlížeč.`;
+    if (event.error === 'not-allowed' || event.error === 'service-not-allowed') {
+      state.jarvisResponse = 'Mikrofon není povolen. Klikněte na POVOLIT MIKROFON nebo povolte mikrofon v prohlížeči.';
+    } else {
+      state.jarvisResponse = `Chyba hlasového rozpoznávání (${event.error}). Můžete použít i textové pole.`;
+    }
   };
 
   recognition.onend = () => {
@@ -325,36 +431,47 @@ if (SpeechRecognition) {
   };
 }
 
-function toggleVoiceListening() {
+async function toggleVoiceListening() {
+  if (!state.micGranted) {
+    await requestMicrophonePermission();
+    if (!state.micGranted) return;
+  }
+
   if (!recognition) {
-    state.jarvisResponse = 'Hlasový vstup (SpeechRecognition) není v tomto prohlížeči podporován.';
+    state.jarvisResponse = 'Web SpeechRecognition není v tomto prohlížeči podporován — použijte textové pole.';
     return;
   }
+
   if (isListening) {
     recognition.stop();
   } else {
-    window.speechSynthesis?.cancel();
+    try { window.speechSynthesis?.cancel(); } catch (e) {}
     try {
       recognition.start();
-    } catch (e) {}
+    } catch (e) {
+      state.jarvisStatus = 'ERROR';
+      state.jarvisResponse = 'Nelze spustit rozpoznávání hlasu.';
+    }
   }
 }
 
 btnMicDesktop.addEventListener('click', toggleVoiceListening);
 const jarvisTextInput = document.getElementById('jarvis-text-input');
 document.getElementById('btn-send-jarvis').addEventListener('click', () => {
-  askJarvis(jarvisTextInput.value);
+  const val = jarvisTextInput.value;
   jarvisTextInput.value = '';
+  askJarvis(val);
 });
 jarvisTextInput.addEventListener('keydown', (e) => {
   e.stopPropagation();
   if (e.key === 'Enter') {
-    askJarvis(jarvisTextInput.value);
+    const val = jarvisTextInput.value;
     jarvisTextInput.value = '';
+    askJarvis(val);
   }
 });
 
-// --- GARMIN FORERUNNER 965: WEB BLUETOOTH HEART RATE PROFILE (0x180D) ---
+// --- GARMIN FORERUNNER 965 BLE ---
 const bleStatusEl = document.getElementById('ble-status');
 const btnConnectBle = document.getElementById('btn-connect-ble');
 
@@ -432,7 +549,7 @@ function handleHeartRateMeasurement(event) {
 
 btnConnectBle.addEventListener('click', connectGarminHR);
 
-// --- REÁLNÝ KOMPAS A GYROSKOP ---
+// --- KOMPAS & GYROSKOP ---
 const btnCalibrateNorth = document.getElementById('btn-calibrate-north');
 
 function initHardwareCompass() {
@@ -458,7 +575,7 @@ function calibrateNorth() {
 }
 btnCalibrateNorth.addEventListener('click', calibrateNorth);
 
-// --- THREE.JS SCÉNA A RENDERER ---
+// --- THREE.JS & WEBXR ---
 const scene = new THREE.Scene();
 const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.05, 100);
 camera.position.set(0, 1.6, 0);
@@ -469,7 +586,6 @@ renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
 renderer.xr.enabled = true;
 document.body.appendChild(renderer.domElement);
 
-// --- VYSOKOROZLIŠENÝ HUD CANVAS ---
 const HUD_W = 2048;
 const HUD_H = 1152;
 const hudCanvas = document.createElement('canvas');
@@ -510,7 +626,6 @@ const hudAnchor = new THREE.Group();
 hudAnchor.add(hudMesh);
 scene.add(hudAnchor);
 
-// --- VOLITELNÉ VR PROSTŘEDÍ ---
 const vrEnvironment = new THREE.Group();
 const gridHelper = new THREE.GridHelper(40, 40, 0x1e293b, 0x0f172a);
 vrEnvironment.add(gridHelper);
@@ -523,7 +638,6 @@ vrEnvironment.add(spatialTarget);
 vrEnvironment.visible = false;
 scene.add(vrEnvironment);
 
-// --- OVLADAČE PRO QUEST 2 (WEBXR CONTROLLERS + GAMEPAD TLAČÍTKA A/X) ---
 const controller0 = renderer.xr.getController(0);
 const controller1 = renderer.xr.getController(1);
 scene.add(controller0);
@@ -554,7 +668,6 @@ controller1.addEventListener('selectstart', () => {
 controller0.addEventListener('squeeze', calibrateNorth);
 controller1.addEventListener('squeeze', calibrateNorth);
 
-// Sledování tlačítek A/X na ovladačích Questu pro aktivaci hlasu J.A.R.V.I.S.e
 let prevVoiceBtnPressed = false;
 function pollXRButtons() {
   const session = renderer.xr.getSession();
@@ -562,7 +675,6 @@ function pollXRButtons() {
   let anyAButtonPressed = false;
   for (const source of session.inputSources) {
     if (source.gamepad && source.gamepad.buttons) {
-      // Na Quest Touch ovladačích je tlačítko A (pravý) nebo X (levý) na indexu 4 (příp. 5 pro B/Y)
       const btn4 = source.gamepad.buttons[4];
       const btn5 = source.gamepad.buttons[5];
       if ((btn4 && btn4.pressed) || (btn5 && btn5.pressed)) {
@@ -576,8 +688,10 @@ function pollXRButtons() {
   prevVoiceBtnPressed = anyAButtonPressed;
 }
 
-// Ovládání klávesnicí a myší pro Desktop náhled
 window.addEventListener('keydown', (e) => {
+  if (document.activeElement && (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'SELECT')) {
+    return;
+  }
   const k = e.key.toLowerCase();
   if (k === 'm') {
     state.modeIndex = (state.modeIndex + 1) % MODES.length;
@@ -599,7 +713,7 @@ let simYaw = 0;
 let simPitch = 0;
 
 window.addEventListener('mousedown', (e) => {
-  if (e.target.tagName === 'INPUT' || e.target.tagName === 'BUTTON') return;
+  if (e.target.closest('input, button, select, #desktop-jarvis-bar')) return;
   isDragging = true;
   prevMouse = { x: e.clientX, y: e.clientY };
 });
@@ -613,7 +727,6 @@ window.addEventListener('mousemove', (e) => {
   prevMouse = { x: e.clientX, y: e.clientY };
 });
 
-// --- POMOCNÉ FUNKCE PRO VYKRESLOVÁNÍ ---
 function drawArc(cx, cy, r, startAngle, endAngle, color, width = 2, dashed = false) {
   ctx.save();
   ctx.beginPath();
@@ -695,32 +808,20 @@ function getCardinalDirection(deg) {
   return dirs[idx];
 }
 
-// --- HLAVNÍ VYKRESLOVÁNÍ TAKTICKÉHO HUDU ---
 function renderHudCanvas(time) {
   const p = state.palette;
   ctx.clearRect(0, 0, HUD_W, HUD_H);
 
-  // Vnější obrys hledí helmy Mark VII
   ctx.save();
   ctx.strokeStyle = p.secondary;
   ctx.lineWidth = 3;
   ctx.globalAlpha = 0.55;
   ctx.beginPath();
-  ctx.moveTo(120, 60);
-  ctx.lineTo(680, 60);
-  ctx.lineTo(760, 110);
-  ctx.lineTo(1288, 110);
-  ctx.lineTo(1368, 60);
-  ctx.lineTo(1928, 60);
-  ctx.lineTo(2000, 180);
-  ctx.lineTo(2000, 960);
-  ctx.lineTo(1860, 1090);
-  ctx.lineTo(1260, 1090);
-  ctx.lineTo(1180, 1030);
-  ctx.lineTo(868, 1030);
-  ctx.lineTo(788, 1090);
-  ctx.lineTo(188, 1090);
-  ctx.lineTo(48, 960);
+  ctx.moveTo(120, 60); ctx.lineTo(680, 60); ctx.lineTo(760, 110);
+  ctx.lineTo(1288, 110); ctx.lineTo(1368, 60); ctx.lineTo(1928, 60);
+  ctx.lineTo(2000, 180); ctx.lineTo(2000, 960); ctx.lineTo(1860, 1090);
+  ctx.lineTo(1260, 1090); ctx.lineTo(1180, 1030); ctx.lineTo(868, 1030);
+  ctx.lineTo(788, 1090); ctx.lineTo(188, 1090); ctx.lineTo(48, 960);
   ctx.lineTo(48, 180);
   ctx.closePath();
   ctx.stroke();
@@ -729,7 +830,6 @@ function renderHudCanvas(time) {
   const cx = HUD_W / 2;
   const cy = HUD_H / 2 - 25;
 
-  // --- 1. HORNÍ REÁLNÝ KOMPAS ---
   ctx.save();
   const compW = 740;
   const compX = cx - compW / 2;
@@ -780,16 +880,13 @@ function renderHudCanvas(time) {
   ctx.lineWidth = 2;
   ctx.fillRect(cx - 64, compY + 52, 128, 28);
   ctx.strokeRect(cx - 64, compY + 52, 128, 28);
-
   ctx.fillStyle = p.accent;
   ctx.font = 'bold 18px monospace';
   ctx.textAlign = 'center';
   ctx.fillText(`${normHeading.toString().padStart(3, '0')}° ${cardDir}`, cx, compY + 72);
 
-  // --- 2. STŘEDOVÝ ZAMĚŘOVAČ A UMĚLÝ HORIZONT ---
   ctx.save();
   ctx.translate(cx, cy);
-
   const gyroSpin = time * 0.35 + THREE.MathUtils.degToRad(state.heading);
   drawArc(0, 0, 195, gyroSpin, gyroSpin + Math.PI * 0.7, p.secondary, 2, true);
   drawArc(0, 0, 195, gyroSpin + Math.PI, gyroSpin + Math.PI * 1.7, p.secondary, 2, true);
@@ -802,10 +899,8 @@ function renderHudCanvas(time) {
   ctx.strokeStyle = p.primary;
   ctx.lineWidth = 2.5;
   ctx.beginPath();
-  ctx.moveTo(-135, pitchOffset);
-  ctx.lineTo(-45, pitchOffset);
-  ctx.moveTo(45, pitchOffset);
-  ctx.lineTo(135, pitchOffset);
+  ctx.moveTo(-135, pitchOffset); ctx.lineTo(-45, pitchOffset);
+  ctx.moveTo(45, pitchOffset); ctx.lineTo(135, pitchOffset);
   ctx.stroke();
 
   ctx.font = 'bold 13px monospace';
@@ -818,10 +913,8 @@ function renderHudCanvas(time) {
       ctx.beginPath();
       if (pDeg < 0) ctx.setLineDash([6, 6]);
       else ctx.setLineDash([]);
-      ctx.moveTo(-58, py);
-      ctx.lineTo(-28, py);
-      ctx.moveTo(28, py);
-      ctx.lineTo(58, py);
+      ctx.moveTo(-58, py); ctx.lineTo(-28, py);
+      ctx.moveTo(28, py); ctx.lineTo(58, py);
       ctx.stroke();
       ctx.setLineDash([]);
       ctx.fillText(pDeg > 0 ? `+${pDeg}` : `${pDeg}`, -80, py + 5);
@@ -834,9 +927,9 @@ function renderHudCanvas(time) {
   ctx.lineWidth = 2.5;
   ctx.beginPath();
   ctx.moveTo(-22, 0); ctx.lineTo(-7, 0);
-  ctx.moveTo(7, 0);   ctx.lineTo(22, 0);
+  ctx.moveTo(7, 0); ctx.lineTo(22, 0);
   ctx.moveTo(0, -22); ctx.lineTo(0, -7);
-  ctx.moveTo(0, 7);   ctx.lineTo(0, 22);
+  ctx.moveTo(0, 7); ctx.lineTo(0, 22);
   ctx.stroke();
 
   if (state.targetLocked) {
@@ -867,42 +960,25 @@ function renderHudCanvas(time) {
   }
   ctx.restore();
 
-  // --- 3. LEVÝ HORNÍ PANEL: ARC REAKTOR ---
   drawPanelFrame(95, 190, 350, 275, 'ARC REACTOR // POWER', p);
-  const arcX = 270;
-  const arcY = 298;
+  const arcX = 270, arcY = 298;
   ctx.save();
   ctx.translate(arcX, arcY);
   drawArc(0, 0, 54, 0, Math.PI * 2, p.secondary, 4);
   drawArc(0, 0, 44, -Math.PI / 2, -Math.PI / 2 + (Math.PI * 2) * (state.arcPower / 100), p.primary, 6);
-
-  ctx.beginPath();
-  ctx.moveTo(-24, -15);
-  ctx.lineTo(24, -15);
-  ctx.lineTo(0, 28);
-  ctx.closePath();
-  ctx.strokeStyle = p.accent;
-  ctx.lineWidth = 3;
-  ctx.stroke();
-  ctx.fillStyle = p.secondary;
-  ctx.fill();
+  ctx.beginPath(); ctx.moveTo(-24, -15); ctx.lineTo(24, -15); ctx.lineTo(0, 28); ctx.closePath();
+  ctx.strokeStyle = p.accent; ctx.lineWidth = 3; ctx.stroke();
+  ctx.fillStyle = p.secondary; ctx.fill();
   ctx.restore();
 
-  ctx.fillStyle = p.accent;
-  ctx.font = 'bold 21px monospace';
-  ctx.textAlign = 'center';
+  ctx.fillStyle = p.accent; ctx.font = 'bold 21px monospace'; ctx.textAlign = 'center';
   ctx.fillText(`${state.arcPower.toFixed(1)}% OUTPUT`, arcX, 384);
-
-  ctx.textAlign = 'left';
-  ctx.font = '14.5px monospace';
-  ctx.fillStyle = p.primary;
+  ctx.textAlign = 'left'; ctx.font = '14.5px monospace'; ctx.fillStyle = p.primary;
   ctx.fillText(`ARMOR INTEGRITY: ${state.suitIntegrity}%`, 118, 418);
   ctx.fillText(`COMPASS SRC:     ${state.compassSource}`, 118, 444);
 
-  // --- 4. LEVÝ SPODNÍ PANEL: GARMIN FORERUNNER 965 BLE ---
   drawPanelFrame(95, 490, 350, 265, 'GARMIN 965 // BLE BIOMETRICS', p);
-  ctx.font = 'bold 13.5px monospace';
-  ctx.textAlign = 'left';
+  ctx.font = 'bold 13.5px monospace'; ctx.textAlign = 'left';
   if (state.bleConnected) {
     ctx.fillStyle = '#34d399';
     ctx.fillText(`● BLE: ${state.bleDeviceName.toUpperCase()}`, 118, 548);
@@ -914,17 +990,13 @@ function renderHudCanvas(time) {
   const displayBpm = state.bleConnected && state.heartRate > 0 ? state.heartRate : '--';
   const pulseScale = 1 + state.beatPulse * 0.12;
   ctx.save();
-  ctx.translate(185, 606);
-  ctx.scale(pulseScale, pulseScale);
+  ctx.translate(185, 606); ctx.scale(pulseScale, pulseScale);
   ctx.fillStyle = state.bleConnected ? (state.heartRate > 155 ? '#ef4444' : p.accent) : '#64748b';
-  ctx.font = 'bold 50px monospace';
-  ctx.textAlign = 'center';
+  ctx.font = 'bold 50px monospace'; ctx.textAlign = 'center';
   ctx.fillText(`${displayBpm}`, 0, 14);
   ctx.restore();
 
-  ctx.fillStyle = p.primary;
-  ctx.font = 'bold 17px monospace';
-  ctx.textAlign = 'left';
+  ctx.fillStyle = p.primary; ctx.font = 'bold 17px monospace'; ctx.textAlign = 'left';
   ctx.fillText('BPM', 262, 596);
 
   let zoneLabel = 'NO SIGNAL';
@@ -936,11 +1008,9 @@ function renderHudCanvas(time) {
     else if (hr < 172) zoneLabel = 'Z4 THRESHOLD';
     else zoneLabel = 'Z5 MAX EFFORT';
   }
-  ctx.font = '13.5px monospace';
-  ctx.fillStyle = p.accent;
+  ctx.font = '13.5px monospace'; ctx.fillStyle = p.accent;
   ctx.fillText(zoneLabel, 262, 620);
 
-  // EKG křivka
   ctx.save();
   ctx.beginPath();
   ctx.strokeStyle = state.bleConnected ? '#34d399' : p.secondary;
@@ -965,14 +1035,10 @@ function renderHudCanvas(time) {
   ctx.stroke();
   ctx.restore();
 
-  // --- 5. PRAVÝ HORNÍ PANEL: 6DOF GYROSKOP ---
   drawPanelFrame(HUD_W - 445, 190, 350, 275, '6DOF GYRO // ATTITUDE', p);
   const rx = HUD_W - 422;
-  ctx.fillStyle = p.primary;
-  ctx.font = 'bold 16px monospace';
-  ctx.textAlign = 'left';
+  ctx.fillStyle = p.primary; ctx.font = 'bold 16px monospace'; ctx.textAlign = 'left';
   ctx.fillText(`MODE: [ ${state.mode} ]`, rx, 255);
-
   ctx.font = '15.5px monospace';
   ctx.fillText(`AZIMUTH:   ${normHeading.toString().padStart(3, '0')}° (${cardDir})`, rx, 288);
   ctx.fillText(`PITCH:     ${state.pitchDeg >= 0 ? '+' : ''}${state.pitchDeg.toFixed(1)}°`, rx, 316);
@@ -987,20 +1053,18 @@ function renderHudCanvas(time) {
     ctx.fillStyle = p.accent;
     if (norm >= 0) ctx.fillRect(center, barY - 10, norm * 105, 11);
     else ctx.fillRect(center + norm * 105, barY - 10, -norm * 105, 11);
-    ctx.fillStyle = p.primary;
-    ctx.font = '13px monospace';
+    ctx.fillStyle = p.primary; ctx.font = '13px monospace';
     ctx.fillText(label, rx, barY);
   };
   drawGyroBar('GYRO X:', state.gyroRate.x, 4.0, 404);
   drawGyroBar('GYRO Y:', state.gyroRate.y, 4.0, 424);
   drawGyroBar('GYRO Z:', state.gyroRate.z, 4.0, 444);
 
-  // --- 6. PRAVÝ SPODNÍ PANEL: SYSTÉMOVÁ DIAGNOSTIKA ---
   drawPanelFrame(HUD_W - 445, 490, 350, 265, 'TACTICAL SUBSYSTEMS', p);
   ctx.font = '14px monospace';
   const rrText = state.rrIntervals.length > 0 ? `${Math.round(state.rrIntervals[0])} ms` : 'N/A';
   const logs = [
-    '> WEBXR 6DOF IMU: ONLINE',
+    `> MIC PERMISSION: ${state.micGranted ? 'GRANTED' : 'REQUIRED'}`,
     `> GARMIN R-R: ${rrText}`,
     '> BTN [A/X] / [V]: HLAS J.A.R.V.I.S.',
     '> GRIP / [C]: KALIBRACE SEVERU',
@@ -1011,51 +1075,36 @@ function renderHudCanvas(time) {
     ctx.fillText(line, rx, 552 + idx * 35);
   });
 
-  // --- 7. SPODNÍ CENTRÁLNÍ PANEL: REÁLNÝ J.A.R.V.I.S. AI CORE (GEMINI) ---
-  const jW = 1060;
-  const jH = 225;
-  const jX = cx - jW / 2;
-  const jY = 780;
+  const jW = 1060, jH = 225, jX = cx - jW / 2, jY = 780;
   drawPanelFrame(jX, jY, jW, jH, `J.A.R.V.I.S. AI CORE // ${state.model.toUpperCase()}`, p);
 
-  // Stavový indikátor J.A.R.V.I.S.e vpravo nahoře v panelu
-  ctx.textAlign = 'right';
-  ctx.font = 'bold 15px monospace';
+  ctx.textAlign = 'right'; ctx.font = 'bold 15px monospace';
   let statusColor = p.primary;
   if (state.jarvisStatus === 'LISTENING') statusColor = '#ef4444';
   else if (state.jarvisStatus === 'THINKING') statusColor = '#f59e0b';
   else if (state.jarvisStatus === 'SPEAKING') statusColor = '#34d399';
+  else if (state.jarvisStatus === 'ERROR') statusColor = '#ef4444';
   ctx.fillStyle = statusColor;
   ctx.fillText(`[ ${state.jarvisStatus} ]`, jX + jW - 24, jY + 27);
 
-  // Hlasový vizualizér (kruhové jádro vlevo uvnitř J.A.R.V.I.S. panelu)
-  const coreX = jX + 78;
-  const coreY = jY + 132;
-  ctx.save();
-  ctx.translate(coreX, coreY);
+  const coreX = jX + 78, coreY = jY + 132;
+  ctx.save(); ctx.translate(coreX, coreY);
   const isActive = state.jarvisStatus === 'LISTENING' || state.jarvisStatus === 'SPEAKING' || state.jarvisStatus === 'THINKING';
   const waveAmp = isActive ? (Math.sin(time * 14) * 8 + 8) : 2;
   drawArc(0, 0, 42 + waveAmp * 0.4, 0, Math.PI * 2, statusColor, 3);
   drawArc(0, 0, 28 - waveAmp * 0.2, time * 2, time * 2 + Math.PI * 1.4, p.accent, 2.5);
-  ctx.beginPath();
-  ctx.arc(0, 0, 10 + waveAmp * 0.3, 0, Math.PI * 2);
-  ctx.fillStyle = statusColor;
-  ctx.fill();
+  ctx.beginPath(); ctx.arc(0, 0, 10 + waveAmp * 0.3, 0, Math.PI * 2);
+  ctx.fillStyle = statusColor; ctx.fill();
   ctx.restore();
 
-  // Přepis dotazu uživatele + odpověď J.A.R.V.I.S.e
   ctx.textAlign = 'left';
   if (state.jarvisUserTranscript) {
-    ctx.fillStyle = '#94a3b8';
-    ctx.font = 'italic 16px monospace';
+    ctx.fillStyle = '#94a3b8'; ctx.font = 'italic 16px monospace';
     ctx.fillText(`PILOT: "${state.jarvisUserTranscript}"`, jX + 148, jY + 68);
   }
-
-  ctx.fillStyle = p.accent;
-  ctx.font = 'bold 19px sans-serif';
+  ctx.fillStyle = p.accent; ctx.font = 'bold 19px sans-serif';
   wrapText(state.jarvisResponse, jX + 148, jY + 102, jW - 175, 27, 4);
 
-  // --- 8. REŽIM SCAN ---
   if (state.mode === 'SCAN') {
     const scanY = 140 + ((Math.sin(time * 2.2) + 1) / 2) * (HUD_H - 280);
     const grad = ctx.createLinearGradient(0, scanY - 30, 0, scanY + 30);
@@ -1066,14 +1115,11 @@ function renderHudCanvas(time) {
     ctx.fillRect(150, scanY - 30, HUD_W - 300, 60);
   }
 
-  // --- 9. BOOTOVACÍ CLONA ---
   if (state.bootProgress < 1) {
     const alpha = 1 - state.bootProgress;
     ctx.fillStyle = `rgba(8, 12, 18, ${alpha * 0.85})`;
     ctx.fillRect(0, 0, HUD_W, HUD_H);
-    ctx.fillStyle = p.accent;
-    ctx.font = 'bold 34px monospace';
-    ctx.textAlign = 'center';
+    ctx.fillStyle = p.accent; ctx.font = 'bold 34px monospace'; ctx.textAlign = 'center';
     ctx.fillText(`INITIALIZING MARK VII + J.A.R.V.I.S... ${Math.round(state.bootProgress * 100)}%`, cx, cy);
     ctx.fillRect(cx - 250, cy + 30, 500 * state.bootProgress, 8);
   }
@@ -1081,7 +1127,6 @@ function renderHudCanvas(time) {
   hudTexture.needsUpdate = true;
 }
 
-// --- INICIALIZACE WEBXR TLAČÍTEK ---
 const btnAR = document.getElementById('btn-enter-ar');
 const btnVR = document.getElementById('btn-enter-vr');
 const btnDesktop = document.getElementById('btn-desktop-preview');
@@ -1164,7 +1209,6 @@ window.addEventListener('resize', () => {
   renderer.setSize(window.innerWidth, window.innerHeight);
 });
 
-// --- HLAVNÍ ANIMAČNÍ SMYČKA ---
 const clock = new THREE.Clock();
 const targetCamPos = new THREE.Vector3();
 const targetCamQuat = new THREE.Quaternion();
