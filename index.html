@@ -17,7 +17,7 @@
 <body>
   <div id="overlay">
     <div class="boot-panel">
-      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.7</div>
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v3.8</div>
       <h1>MARK VII HUD</h1>
       <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas, Garmin 965 BLE & Gemini J.A.R.V.I.S.</p>
       
@@ -59,6 +59,10 @@
             <option value="gemini-3.1-flash-tts-preview">gemini-3.1-flash-tts-preview</option>
             <option value="gemini-2.5-flash-preview-tts">gemini-2.5-flash-preview-tts</option>
           </select>
+          <select id="speech-lang" title="Jazyk rozpoznávání řeči">
+            <option value="en-US">ŘEČ: English</option>
+            <option value="cs-CZ">ŘEČ: Čeština</option>
+          </select>
           <button id="btn-test-voice" class="secondary-btn small-btn" type="button">TEST HLASU</button>
         </div>
         <div class="api-hint">Hlas Gemini TTS používá stejný klíč (free tier má limity); při chybě se automaticky použije hlas prohlížeče.</div>
@@ -68,6 +72,7 @@
       <div class="controls-info">
         <h3>OVLÁDÁNÍ J.A.R.V.I.S.E & OBLEKU:</h3>
         <ul>
+          <li><strong>Příkazy HUDu (hlasem nebo textem, EN/CZ):</strong> <em>show me yellow circle</em>, <em>show 3 blue stars</em>, <em>write hello</em>, <em>make it bigger / red</em>, <em>move it left</em>, <em>remove circle</em>, <em>hide compass</em>, <em>clear everything</em>, <em>show everything</em>, <em>reset</em> — nebo česky: <em>ukaž červený čtverec vlevo</em>, <em>smaž vše</em>. Překlepy nevadí.</li>
           <li><strong>Povolení mikrofonu:</strong> Klikni na <em>POVOLIT MIKROFON (J.A.R.V.I.S.)</em> — prohlížeč explicitně vyžádá přístup k mikrofonu (`getUserMedia`).</li>
           <li><strong>Hlasový dotaz J.A.R.V.I.S.ovi:</strong> Stiskni <strong>Tlačítko A / X</strong> na ovladači Questu (nebo klávesu <strong>V</strong> na PC), mluv česky (použije SpeechRecognition nebo automatický záznam zvuku přes MediaRecorder + Gemini) a J.A.R.V.I.S. odpoví hlasem i textem.</li>
           <li><strong>Levý Trigger / levý Pinch (klávesa M):</strong> Přepínání režimů (RECON / COMBAT / FLIGHT / SCAN)</li>
@@ -91,7 +96,7 @@
 
   <div id="desktop-jarvis-bar" class="hidden">
     <button id="btn-mic-desktop" type="button" title="Mluvit s J.A.R.V.I.S.em (V)">🎤 MLUVIT (V)</button>
-    <input type="text" id="jarvis-text-input" placeholder="Napiš dotaz J.A.R.V.I.S.ovi a stiskni Enter nebo Odeslat...">
+    <input type="text" id="jarvis-text-input" placeholder="Příkaz: show me yellow circle / clear everything / smaž vše...">
     <button id="btn-send-jarvis" type="button">ODESLAT</button>
   </div>
 

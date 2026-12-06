@@ -42,12 +42,16 @@ const state = {
   model: localStorage.getItem(STORAGE_KEY_MODEL) || 'gemini-3.5-flash-lite',
   jarvisStatus: 'STANDBY',
   jarvisUserTranscript: '',
-  jarvisResponse: 'Systémy Mark VII připraveny, pane. Klikněte na POVOLIT MIKROFON nebo zadejte dotaz.',
+  jarvisResponse: 'Systémy připraveny. Zkuste příkaz: show me yellow circle / clear everything.',
   chatHistory: [],
 
   targetLocked: false,
   pulseActive: 0,
-  isVRMode: false
+  isVRMode: false,
+
+  custom: [],   // prvky přidané příkazem (kruhy, text…)
+  layers: { frame: true, compass: true, reticle: true, panels: true, jarvis: true },
+  toast: null
 };
 
 class HudAudio {
@@ -225,6 +229,331 @@ btnSaveApi.addEventListener('click', () => {
   getActiveApiKey();
   getActiveModel();
   audio.playModeSwitch();
+});
+
+// --- HUD PŘÍKAZY (lokální parser EN/CZ s tolerancí překlepů + Gemini jako záloha) ---
+const COLORS = { red: '#ef4444', green: '#22c55e', blue: '#3b82f6', yellow: '#facc15', orange: '#f97316', purple: '#a855f7', white: '#f8fafc', cyan: '#22d3ee', pink: '#ec4899', gray: '#94a3b8' };
+const COLOR_CS = { red: 'červená', green: 'zelená', blue: 'modrá', yellow: 'žlutá', orange: 'oranžová', purple: 'fialová', white: 'bílá', cyan: 'azurová', pink: 'růžová', gray: 'šedá' };
+const SHAPE_CS = { circle: 'kruh', ring: 'prstenec', square: 'čtverec', rectangle: 'obdélník', triangle: 'trojúhelník', line: 'čára', cross: 'kříž', star: 'hvězda', diamond: 'kosočtverec', text: 'text' };
+const LAYER_CS = { frame: 'rám', compass: 'kompas', reticle: 'zaměřovač', panels: 'panely', jarvis: 'J.A.R.V.I.S. panel' };
+const FILLED = ['circle', 'square', 'rectangle', 'triangle', 'diamond', 'star'];
+const SLOTS = [[0, 0], [0.4, 0], [-0.4, 0], [0, -0.4], [0, 0.4], [0.4, -0.35], [-0.4, -0.35], [0.4, 0.35], [-0.4, 0.35], [0.75, 0], [-0.75, 0]];
+const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, jedna: 1, jeden: 1, dva: 2, dve: 2, tri: 3, ctyri: 4, pet: 5, sest: 6, sedm: 7, osm: 8, devet: 9 };
+const LEX = {
+  action: {
+    clear: 'clear clean erase wipe cele cler smaz smazat vymaz vymazat vycisti vycistit',
+    show: 'show draw add create display put place zobraz ukaz nakresli pridej vytvor dej',
+    make: 'make udelej nastav',
+    recolor: 'recolor paint color colour obarvi zmen change prebarvi',
+    hide: 'hide disable skryj schovej vypni',
+    remove: 'remove delete odstran odeber zrus',
+    reset: 'reset',
+    restore: 'restore obnov',
+    undo: 'undo zpet',
+    move: 'move shift presun posun',
+    bigger: 'bigger larger enlarge zvetsi vetsi',
+    smaller: 'smaller shrink zmensi mensi',
+    blink: 'blink pulse flash blikej pulzuj',
+    stop: 'stop steady prestan'
+  },
+  shape: { circle: 'circle kruh kolo kruzek disk dot tecka', ring: 'ring prstenec okruh', square: 'square ctverec box', rectangle: 'rectangle rect obdelnik', triangle: 'triangle trojuhelnik', line: 'line cara usecka', cross: 'cross plus kriz', star: 'star hvezda', diamond: 'diamond kosoctverec' },
+  color: { red: 'red cerveny cervena cervene', green: 'green zeleny zelena zelene', blue: 'blue modry modra modre', yellow: 'yellow zluty zluta zlute', orange: 'orange oranzovy oranzova oranzove', purple: 'purple violet fialovy fialova fialove', white: 'white bily bila bile', cyan: 'cyan azurovy azurova tyrkysovy tyrkysova', pink: 'pink ruzovy ruzova ruzove', gray: 'gray grey sedy seda sede' },
+  layer: { compass: 'compass kompas', reticle: 'reticle crosshair zamerovac', panels: 'panels panel panely', jarvis: 'jarvis ai', frame: 'frame ram okraj' },
+  pos: { left: 'left vlevo levy levou doleva', right: 'right vpravo pravy pravou doprava', up: 'up top upper nahore horni nahoru', down: 'down bottom lower dole spodni dolu', center: 'center centre middle stred uprostred' },
+  size: { big: 'big large huge giant velky velka velke obri', small: 'small tiny little maly mala male' },
+  all: { all: 'all everything every vse vsechno vsechny' },
+  fill: { fill: 'filled fill solid plny vyplneny', outline: 'outline hollow empty prazdny' }
+};
+const LOOKUP = new Map();
+for (const [kind, groups] of Object.entries(LEX)) {
+  for (const [canon, words] of Object.entries(groups)) words.split(' ').forEach(w => LOOKUP.set(w, [kind, canon]));
+}
+
+function editDist(a, b, max) {
+  if (Math.abs(a.length - b.length) > max) return max + 1;
+  let prev = Array.from({ length: b.length + 1 }, (_, i) => i);
+  for (let i = 1; i <= a.length; i++) {
+    const cur = [i];
+    for (let j = 1; j <= b.length; j++) {
+      cur[j] = Math.min(prev[j] + 1, cur[j - 1] + 1, prev[j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+    prev = cur;
+  }
+  return prev[b.length];
+}
+
+// přesná shoda, jinak překlep/špatné rozpoznání řeči ("yollow" → yellow, "everithyng" → everything)
+function lookup(t) {
+  if (LOOKUP.has(t)) return LOOKUP.get(t);
+  if (t.length < 4) return null;
+  const max = t.length >= 8 ? 2 : 1;
+  let best = null, bd = max + 1;
+  for (const [w, v] of LOOKUP) {
+    if (w.length < 4) continue;
+    const d = editDist(t, w, max);
+    if (d < bd) { bd = d; best = v; }
+  }
+  return best;
+}
+
+function parseCommand(raw) {
+  const text = raw.trim();
+  const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
+  const tags = { action: [], shape: [], color: [], layer: [], pos: [], size: [], all: [], fill: [] };
+  let count = 1;
+  for (const t of norm.split(/[^a-z0-9#]+/).filter(Boolean)) {
+    if (/^#[0-9a-f]{6}$/.test(t)) { tags.color.push(t); continue; }
+    if (/^\d+$/.test(t)) { count = Math.max(1, Math.min(9, +t)); continue; }
+    if (NUM[t]) { count = NUM[t]; continue; }
+    const h = lookup(t);
+    if (h) tags[h[0]].push(h[1]);
+  }
+  const has = (k) => tags[k].length > 0;
+  const a = (n) => tags.action.includes(n);
+  const colorKey = tags.color[0];
+  const col = colorKey ? (COLORS[colorKey] || colorKey) : null;
+  const colLabel = colorKey && COLOR_CS[colorKey] ? ` · ${COLOR_CS[colorKey]}` : '';
+  const sel = { type: tags.shape[0] || null, color: col, all: has('all') };
+
+  let px = null, py = null;
+  if (tags.pos.includes('left')) px = -0.6;
+  if (tags.pos.includes('right')) px = 0.6;
+  if (tags.pos.includes('up')) py = -0.5;
+  if (tags.pos.includes('down')) py = 0.5;
+  if (tags.pos.includes('center') && px === null && py === null) { px = 0; py = 0; }
+  if (px !== null && py === null) py = 0;
+  if (py !== null && px === null) px = 0;
+
+  const w = /(?:^|\s)(?:write|napis|napsat)\s+["“„]?(.+?)["”“]?\s*$/i.exec(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
+  if (w) return { ops: [{ op: 'add', type: 'text', text: w[1], color: col, x: px, y: py }], msg: `Přidán text: ${w[1]}` };
+
+  if (a('reset')) return { ops: [{ op: 'reset' }], msg: 'HUD obnoven do výchozího stavu.' };
+  if (a('restore') || (a('show') && has('all') && !has('shape') && !has('layer'))) {
+    return { ops: [{ op: 'restore' }], msg: 'Vše zobrazeno.' };
+  }
+  if (a('undo')) return { ops: [{ op: 'undoLast' }], msg: 'Poslední prvek odebrán.' };
+
+  if (a('clear') || a('hide') || a('remove')) {
+    if (has('layer')) {
+      return { ops: tags.layer.map(name => ({ op: 'layer', name, on: false })), msg: `Skryto: ${tags.layer.map(l => LAYER_CS[l]).join(', ')}` };
+    }
+    if (has('shape') || has('color')) return { ops: [{ op: 'remove', ...sel }], msg: 'Odstraněno.' };
+    if (a('remove') && !has('all')) return { ops: [{ op: 'undoLast' }], msg: 'Poslední prvek odebrán.' };
+    return { ops: [{ op: 'clearAll' }], msg: 'Vše vymazáno.' };
+  }
+  if ((a('show') || a('make')) && has('layer') && !has('shape')) {
+    return { ops: tags.layer.map(name => ({ op: 'layer', name, on: true })), msg: `Zobrazeno: ${tags.layer.map(l => LAYER_CS[l]).join(', ')}` };
+  }
+
+  const isMod = a('move') || a('bigger') || a('smaller') || a('blink') || a('stop') || a('recolor') || (a('make') && !has('shape'));
+  if (isMod) {
+    const set = {}, rel = {};
+    const recolor = a('recolor') || a('make');
+    if (col && recolor) { set.color = col; sel.color = null; }
+    if (a('bigger')) rel.scale = 1.4;
+    if (a('smaller')) rel.scale = 0.7;
+    if ((a('make') || a('recolor')) && has('size')) rel.scale = tags.size[0] === 'big' ? 1.5 : 0.65;
+    if (a('blink')) set.blink = true;
+    if (a('stop')) set.blink = false;
+    if (a('move')) {
+      if (tags.pos.includes('left')) rel.dx = -0.25;
+      if (tags.pos.includes('right')) rel.dx = 0.25;
+      if (tags.pos.includes('up')) rel.dy = -0.25;
+      if (tags.pos.includes('down')) rel.dy = 0.25;
+      if (tags.pos.includes('center')) { set.x = 0; set.y = 0; }
+    }
+    return { ops: [{ op: 'modify', sel, set, rel }], msg: 'Upraveno.' };
+  }
+
+  if (has('shape') || (has('color') && (a('show') || a('make')))) {
+    const type = tags.shape[0] || 'circle';
+    const size = has('size') ? (tags.size[0] === 'big' ? 1.8 : 0.55) : 1;
+    const fill = tags.fill.includes('outline') ? false : tags.fill.includes('fill') ? true : FILLED.includes(type);
+    const ops = [];
+    for (let i = 0; i < count; i++) {
+      const o = { op: 'add', type, color: col, fill, size, x: px, y: py };
+      if (count > 1) { o.x = (px ?? 0) + (i - (count - 1) / 2) * 0.3 * Math.max(1, size); o.y = py ?? 0; }
+      ops.push(o);
+    }
+    return { ops, msg: `Přidáno: ${count > 1 ? count + '× ' : ''}${SHAPE_CS[type]}${colLabel}` };
+  }
+  if (has('all') && !has('action')) return { ops: [{ op: 'clearAll' }], msg: 'Vše vymazáno.' };
+  return null;
+}
+
+const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const matchEl = (e, sel) => (!sel.type || e.type === sel.type) && (!sel.color || e.color === sel.color);
+
+function cleanEl(o) {
+  const type = Object.keys(SHAPE_CS).includes(o.type) ? o.type : 'circle';
+  const col = COLORS[o.color] || (/^#[0-9a-f]{6}$/i.test(o.color || '') ? o.color : state.palette.primary);
+  let x = Number.isFinite(+o.x) && o.x !== null ? clamp(+o.x, -1, 1) : null;
+  let y = Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, -1, 1) : null;
+  if (x === null || y === null) { // volné místo
+    const slot = SLOTS.find(([sx, sy]) => !state.custom.some(e => Math.hypot(e.x - sx, e.y - sy) < 0.15)) || SLOTS[0];
+    [x, y] = slot;
+  }
+  return {
+    id: Math.random().toString(36).slice(2), type, color: col, x, y,
+    size: clamp(Number(o.size) || 1, 0.2, 4),
+    fill: o.fill === undefined ? FILLED.includes(type) : !!o.fill,
+    text: String(o.text || 'JARVIS').slice(0, 40), blink: !!o.blink, t0: performance.now() / 1000
+  };
+}
+
+function applyOps(ops) {
+  let n = 0;
+  for (const o of Array.isArray(ops) ? ops : []) {
+    if (!o || typeof o !== 'object') continue;
+    switch (o.op) {
+      case 'add':
+        state.custom.push(cleanEl(o));
+        if (state.custom.length > 80) state.custom.shift();
+        n++; break;
+      case 'remove': {
+        const before = state.custom.length;
+        state.custom = state.custom.filter(e => !matchEl(e, o));
+        n += before - state.custom.length; break;
+      }
+      case 'undoLast': if (state.custom.pop()) n++; break;
+      case 'clearAll':
+        state.custom = [];
+        Object.keys(state.layers).forEach(k => { state.layers[k] = false; });
+        n++; break;
+      case 'restore': Object.keys(state.layers).forEach(k => { state.layers[k] = true; }); n++; break;
+      case 'reset':
+        state.custom = [];
+        Object.keys(state.layers).forEach(k => { state.layers[k] = true; });
+        n++; break;
+      case 'layer':
+        if (o.name in state.layers) { state.layers[o.name] = !!o.on; n++; }
+        break;
+      case 'modify': {
+        const sel = o.sel || {};
+        let targets = sel.all ? state.custom : state.custom.filter(e => matchEl(e, sel));
+        if (!sel.all && !sel.type && !sel.color && state.custom.length) targets = [state.custom[state.custom.length - 1]];
+        for (const e of targets) {
+          const set = o.set || {}, rel = o.rel || {};
+          if (set.color) e.color = set.color;
+          if (set.blink !== undefined) e.blink = !!set.blink;
+          if (set.x !== undefined) e.x = clamp(set.x, -1, 1);
+          if (set.y !== undefined) e.y = clamp(set.y, -1, 1);
+          if (rel.dx) e.x = clamp(e.x + rel.dx, -1, 1);
+          if (rel.dy) e.y = clamp(e.y + rel.dy, -1, 1);
+          if (rel.scale) e.size = clamp(e.size * rel.scale, 0.2, 4);
+          n++;
+        }
+        break;
+      }
+    }
+  }
+  return n;
+}
+
+function announce(msg, isError = false) {
+  state.jarvisResponse = msg;
+  state.jarvisStatus = isError ? 'ERROR' : 'STANDBY';
+  state.toast = { text: msg, until: performance.now() + 3200, error: isError };
+  if (!isError) audio.playModeSwitch();
+}
+
+const OPS_SYSTEM = `Jsi J.A.R.V.I.S. Převeď příkaz pilota (česky nebo anglicky) na úpravu HUDu. Odpověz POUZE JSON polem operací, bez markdownu a bez textu navíc.
+Operace:
+{"op":"add","type":"circle|ring|square|rectangle|triangle|line|cross|star|diamond|text","color":"red|green|blue|yellow|orange|purple|white|cyan|pink|gray nebo #rrggbb","fill":true,"x":-1..1,"y":-1..1,"size":0.3..3,"text":"jen pro text","blink":false}
+{"op":"remove","type":"...","color":"..."} | {"op":"clearAll"} | {"op":"undoLast"} | {"op":"restore"} | {"op":"reset"}
+{"op":"layer","name":"frame|compass|reticle|panels|jarvis","on":true|false}
+Souřadnice: x -1 vlevo … 1 vpravo, y -1 nahoře … 1 dole, střed je 0,0. Složité tvary skládej z více operací.
+Aktuální prvky: `;
+
+async function handleCommand(raw) {
+  const text = (raw || '').trim();
+  if (!text) return;
+  state.jarvisUserTranscript = text;
+  const chat = /^(?:chat|\?)\s*(.+)$/i.exec(text); // "chat <otázka>" = původní konverzace s AI
+  if (chat) return runJarvis([{ text: chat[1] }], chat[1], false);
+
+  const res = parseCommand(text);
+  if (res) {
+    const n = applyOps(res.ops);
+    return announce(n ? res.msg : 'Není co upravit.', !n);
+  }
+  if (!getActiveApiKey()) return announce(`Nerozumím příkazu: ${text}`, true);
+  try {
+    state.jarvisStatus = 'THINKING';
+    state.jarvisResponse = 'Přemýšlím...';
+    const out = await callGemini([{ role: 'user', parts: [{ text }] }], {
+      temperature: 0.2,
+      system: OPS_SYSTEM + JSON.stringify(state.custom.map(({ type, color, x, y, size }) => ({ type, color, x, y, size })))
+    });
+    const m = /\[[\s\S]*\]/.exec(out);
+    const n = m ? applyOps(JSON.parse(m[0])) : 0;
+    announce(n ? 'Provedeno, pane.' : `Nerozumím příkazu: ${text}`, !n);
+  } catch (err) {
+    announce(`Nerozumím příkazu (${err.message === 'NO_KEY' ? 'chybí API klíč' : err.message})`, true);
+  }
+}
+
+function drawCustomElements(time) {
+  const now = performance.now() / 1000;
+  const cx = HUD_W / 2, cy = HUD_H / 2;
+  for (const el of state.custom) {
+    const age = now - el.t0;
+    const pop = age < 0.35 ? 1 - Math.pow(1 - age / 0.35, 3) : 1;
+    const r = 90 * el.size * pop;
+    ctx.save();
+    ctx.translate(cx + el.x * 880, cy + el.y * 480);
+    ctx.globalAlpha = el.blink ? 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(time * 7)) : 1;
+    ctx.shadowColor = el.color; ctx.shadowBlur = 28;
+    ctx.fillStyle = el.color; ctx.strokeStyle = el.color;
+    ctx.lineWidth = Math.max(4, r * (el.type === 'ring' ? 0.22 : 0.12));
+    ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    ctx.beginPath();
+    if (el.type === 'text') {
+      ctx.font = `bold ${Math.round(52 * el.size * pop)}px monospace`;
+      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillText(el.text, 0, 0);
+      ctx.restore();
+      continue;
+    }
+    if (el.type === 'circle' || el.type === 'ring') ctx.arc(0, 0, r, 0, Math.PI * 2);
+    else if (el.type === 'square') ctx.rect(-r, -r, 2 * r, 2 * r);
+    else if (el.type === 'rectangle') ctx.rect(-1.6 * r, -0.9 * r, 3.2 * r, 1.8 * r);
+    else if (el.type === 'triangle') { ctx.moveTo(0, -r); ctx.lineTo(0.95 * r, 0.8 * r); ctx.lineTo(-0.95 * r, 0.8 * r); ctx.closePath(); }
+    else if (el.type === 'diamond') { ctx.moveTo(0, -r); ctx.lineTo(0.75 * r, 0); ctx.lineTo(0, r); ctx.lineTo(-0.75 * r, 0); ctx.closePath(); }
+    else if (el.type === 'star') {
+      for (let i = 0; i < 10; i++) {
+        const ang = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r;
+        i ? ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr) : ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
+      }
+      ctx.closePath();
+    }
+    else if (el.type === 'cross') { ctx.lineWidth = r * 0.3; ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.moveTo(0, -r); ctx.lineTo(0, r); }
+    else if (el.type === 'line') { ctx.lineWidth = Math.max(6, r * 0.1); ctx.moveTo(-1.6 * r, 0); ctx.lineTo(1.6 * r, 0); }
+    if (el.fill && FILLED.concat('ring').includes(el.type)) ctx.fill(); else ctx.stroke();
+    ctx.restore();
+  }
+}
+
+function drawToast(p) {
+  const t = state.toast;
+  if (!t || performance.now() > t.until) return;
+  const cx = HUD_W / 2;
+  ctx.save();
+  ctx.font = 'bold 26px monospace'; ctx.textAlign = 'center';
+  const w = ctx.measureText(t.text).width + 56;
+  ctx.fillStyle = 'rgba(8, 12, 18, 0.85)';
+  ctx.fillRect(cx - w / 2, HUD_H - 118, w, 46);
+  ctx.strokeStyle = t.error ? '#ef4444' : p.primary; ctx.lineWidth = 2;
+  ctx.strokeRect(cx - w / 2, HUD_H - 118, w, 46);
+  ctx.fillStyle = t.error ? '#fca5a5' : p.accent;
+  ctx.fillText(t.text, cx, HUD_H - 87);
+  ctx.restore();
+}
+
+const speechLangSel = document.getElementById('speech-lang');
+speechLangSel.value = localStorage.getItem('mark7_speech_lang') || 'en-US';
+speechLangSel.addEventListener('change', () => {
+  try { localStorage.setItem('mark7_speech_lang', speechLangSel.value); } catch (e) {}
 });
 
 // --- HLASOVÝ VÝSTUP (Gemini TTS + fallback na hlas prohlížeče) ---
@@ -472,7 +801,7 @@ function switchModel(next) {
   try { localStorage.setItem(STORAGE_KEY_MODEL, next); } catch (e) {}
 }
 
-async function callGemini(contents, { temperature = 0.6, noThinking = false, onText = () => {}, tried = [] } = {}) {
+async function callGemini(contents, { temperature = 0.6, noThinking = false, onText = () => {}, tried = [], system = null } = {}) {
   const key = getActiveApiKey();
   if (!key) throw new Error('NO_KEY');
   const model = getActiveModel();
@@ -493,7 +822,7 @@ async function callGemini(contents, { temperature = 0.6, noThinking = false, onT
       signal: ctl.signal,
       headers: { 'Content-Type': 'application/json', 'x-goog-api-key': key },
       body: JSON.stringify({
-        systemInstruction: { parts: [{ text: buildJarvisSystemInstruction() }] },
+        systemInstruction: { parts: [{ text: system || buildJarvisSystemInstruction() }] },
         contents,
         generationConfig
       })
@@ -502,14 +831,14 @@ async function callGemini(contents, { temperature = 0.6, noThinking = false, onT
       const e = await res.json().catch(() => ({}));
       const msg = e?.error?.message || `HTTP ${res.status}`;
       if (generationConfig.thinkingConfig && /think/i.test(msg)) {
-        return callGemini(contents, { temperature, noThinking: true, onText, tried });
+        return callGemini(contents, { temperature, noThinking: true, onText, tried, system });
       }
       const next = MODEL_FALLBACKS.find(m => m !== model && !tried.includes(m));
       if (next && (res.status === 429 || res.status === 404 || /quota|not found|not supported/i.test(msg))) {
         console.warn(`Model ${model} nedostupný (${msg}), přepínám na ${next}`);
         state.jarvisResponse = `Model ${model} je nedostupný (limit), přepínám na ${next}...`;
         switchModel(next);
-        return callGemini(contents, { temperature, noThinking, onText, tried: [...tried, model] });
+        return callGemini(contents, { temperature, noThinking, onText, tried: [...tried, model], system });
       }
       throw new Error(res.status === 429 ? 'Limit free tieru vyčerpán, zkuste to za chvíli.' : msg);
     }
@@ -609,10 +938,7 @@ async function runJarvis(userParts, label, isAudio) {
 }
 
 function askJarvis(text) {
-  const p = (text || '').trim();
-  if (!p) return Promise.resolve();
-  state.jarvisUserTranscript = p;
-  return runJarvis([{ text: p }], p, false);
+  return handleCommand(text);
 }
 
 function blobToBase64(blob) {
@@ -660,10 +986,16 @@ async function askJarvisWithAudio(blob, mime) {
     data = await blobToBase64(blob);
     type = mime.split(';')[0];
   }
-  return runJarvis([
-    { inlineData: { mimeType: type, data } },
-    { text: 'Odpověz přesně v tomto formátu (dvě řádky):\nPŘEPIS: <doslovný přepis hlasového pokynu pilota>\nODPOVĚĎ: <tvoje odpověď>' }
-  ], '[HLASOVÝ VSTUP]', true);
+  try { // Gemini jen přepíše řeč, příkaz pak vyhodnotí lokální parser
+    const text = await callGemini(
+      [{ role: 'user', parts: [{ inlineData: { mimeType: type, data } }, { text: 'Přepiš doslovně tento hlasový pokyn (anglicky nebo česky). Vrať pouze přepis.' }] }],
+      { temperature: 0, system: 'Jsi přepisovač řeči. Vracíš pouze doslovný přepis, žádný další text.' }
+    );
+    state.jarvisStatus = 'STANDBY';
+    return handleCommand(text.trim());
+  } catch (err) {
+    announce(`Chyba přepisu: ${err.message === 'NO_KEY' ? 'chybí API klíč' : err.message}`, true);
+  }
 }
 
 const SpeechRecognition = window.SpeechRecognition || window.webkitSpeechRecognition;
@@ -756,6 +1088,7 @@ async function toggleVoiceListening() {
   if (!recognition) return toggleAudioFallbackRecording(); // Quest Browser apod.
   if (isListening) { recognition.stop(); return; }
   stopSpeaking();
+  recognition.lang = speechLangSel.value;
   try { recognition.start(); } catch (e) { await toggleAudioFallbackRecording(); }
 }
 
@@ -1139,7 +1472,7 @@ function renderHudCanvas(time) {
   ctx.save();
   ctx.strokeStyle = p.secondary;
   ctx.lineWidth = 3;
-  ctx.globalAlpha = 0.55;
+  ctx.globalAlpha = state.layers.frame ? 0.55 : 0;
   ctx.beginPath();
   ctx.moveTo(120, 60); ctx.lineTo(680, 60); ctx.lineTo(760, 110);
   ctx.lineTo(1288, 110); ctx.lineTo(1368, 60); ctx.lineTo(1928, 60);
@@ -1154,6 +1487,7 @@ function renderHudCanvas(time) {
   const cx = HUD_W / 2;
   const cy = HUD_H / 2 - 25;
 
+  ctx.globalAlpha = state.layers.compass ? 1 : 0;
   ctx.save();
   const compW = 740;
   const compX = cx - compW / 2;
@@ -1209,6 +1543,7 @@ function renderHudCanvas(time) {
   ctx.textAlign = 'center';
   ctx.fillText(`${normHeading.toString().padStart(3, '0')}° ${cardDir}`, cx, compY + 72);
 
+  ctx.globalAlpha = state.layers.reticle ? 1 : 0;
   ctx.save();
   ctx.translate(cx, cy);
   const gyroSpin = time * 0.35 + THREE.MathUtils.degToRad(state.heading);
@@ -1284,6 +1619,7 @@ function renderHudCanvas(time) {
   }
   ctx.restore();
 
+  ctx.globalAlpha = state.layers.panels ? 1 : 0;
   drawPanelFrame(95, 190, 350, 275, 'ARC REACTOR // POWER', p);
   const arcX = 270, arcY = 298;
   ctx.save();
@@ -1399,6 +1735,7 @@ function renderHudCanvas(time) {
     ctx.fillText(line, rx, 552 + idx * 35);
   });
 
+  ctx.globalAlpha = state.layers.jarvis ? 1 : 0;
   const jW = 1060, jH = 225, jX = cx - jW / 2, jY = 780;
   drawPanelFrame(jX, jY, jW, jH, `J.A.R.V.I.S. AI CORE // ${state.model.toUpperCase()}`, p);
 
@@ -1429,6 +1766,7 @@ function renderHudCanvas(time) {
   ctx.fillStyle = p.accent; ctx.font = 'bold 19px sans-serif';
   wrapText(state.jarvisResponse, jX + 148, jY + 102, jW - 175, 27, 4);
 
+  ctx.globalAlpha = state.layers.reticle ? 1 : 0;
   if (state.mode === 'SCAN') {
     const scanY = 140 + ((Math.sin(time * 2.2) + 1) / 2) * (HUD_H - 280);
     const grad = ctx.createLinearGradient(0, scanY - 30, 0, scanY + 30);
@@ -1438,6 +1776,10 @@ function renderHudCanvas(time) {
     ctx.fillStyle = grad;
     ctx.fillRect(150, scanY - 30, HUD_W - 300, 60);
   }
+
+  ctx.globalAlpha = 1;
+  drawCustomElements(time);
+  drawToast(p);
 
   if (state.bootProgress < 1) {
     const alpha = 1 - state.bootProgress;
