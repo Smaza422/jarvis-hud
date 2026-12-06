@@ -259,15 +259,28 @@ const LEX = {
   shape: { circle: 'circle kruh kolo kruzek disk dot tecka', ring: 'ring prstenec okruh', square: 'square ctverec box', rectangle: 'rectangle rect obdelnik', triangle: 'triangle trojuhelnik', line: 'line cara usecka', cross: 'cross plus kriz', star: 'star hvezda', diamond: 'diamond kosoctverec' },
   color: { red: 'red cerveny cervena cervene', green: 'green zeleny zelena zelene', blue: 'blue modry modra modre', yellow: 'yellow zluty zluta zlute', orange: 'orange oranzovy oranzova oranzove', purple: 'purple violet fialovy fialova fialove', white: 'white bily bila bile', cyan: 'cyan azurovy azurova tyrkysovy tyrkysova', pink: 'pink ruzovy ruzova ruzove', gray: 'gray grey sedy seda sede' },
   layer: { compass: 'compass kompas', reticle: 'reticle crosshair zamerovac', panels: 'panels panel panely', jarvis: 'jarvis ai', frame: 'frame ram okraj' },
-  pos: { left: 'left vlevo levy levou doleva', right: 'right vpravo pravy pravou doprava', up: 'up top upper nahore horni nahoru', down: 'down bottom lower dole spodni dolu', center: 'center centre middle stred uprostred' },
+  pos: { left: 'left vlevo levy levou leva levo doleva', right: 'right vpravo pravy pravou prava pravo doprava', up: 'up top upper nahore horni nahoru vys vyse', down: 'down bottom lower dole dolni dolu nize', center: 'center centre middle stred uprostred' },
   size: { big: 'big large huge giant velky velka velke obri', small: 'small tiny little maly mala male' },
   all: { all: 'all everything every vse vsechno vsechny' },
+  amt: { small: 'bit slightly trochu malinko kousek trosku lehce', big: 'lot far much hodne daleko' },
   fill: { fill: 'filled fill solid plny vyplneny', outline: 'outline hollow empty prazdny' }
 };
 const LOOKUP = new Map();
 for (const [kind, groups] of Object.entries(LEX)) {
   for (const [canon, words] of Object.entries(groups)) words.split(' ').forEach(w => LOOKUP.set(w, [kind, canon]));
 }
+
+const STEMS = [
+  ['tyrkys', 'color', 'cyan'], ['azur', 'color', 'cyan'], ['oranz', 'color', 'orange'], ['cerven', 'color', 'red'], ['zelen', 'color', 'green'],
+  ['modr', 'color', 'blue'], ['zlut', 'color', 'yellow'], ['fial', 'color', 'purple'], ['ruzov', 'color', 'pink'], ['bil', 'color', 'white'], ['sed', 'color', 'gray'],
+  ['trojuhel', 'shape', 'triangle'], ['kosoctver', 'shape', 'diamond'], ['obdeln', 'shape', 'rectangle'], ['ctver', 'shape', 'square'], ['prsten', 'shape', 'ring'],
+  ['kruh', 'shape', 'circle'], ['hvezd', 'shape', 'star'], ['kriz', 'shape', 'cross'],
+  ['nakresl', 'action', 'show'], ['zobraz', 'action', 'show'], ['pridej', 'action', 'show'], ['vytvor', 'action', 'show'], ['ukaz', 'action', 'show'],
+  ['posun', 'action', 'move'], ['presun', 'action', 'move'], ['zvets', 'action', 'bigger'], ['zmens', 'action', 'smaller'],
+  ['vymaz', 'action', 'clear'], ['smaz', 'action', 'clear'], ['vycist', 'action', 'clear'], ['odstran', 'action', 'remove'],
+  ['schov', 'action', 'hide'], ['skryj', 'action', 'hide'], ['obarv', 'action', 'recolor'], ['prebarv', 'action', 'recolor'], ['zmen', 'action', 'recolor'],
+  ['blink', 'action', 'blink'], ['blik', 'action', 'blink'], ['puls', 'action', 'blink']
+];
 
 function editDist(a, b, max) {
   if (Math.abs(a.length - b.length) > max) return max + 1;
@@ -286,6 +299,8 @@ function editDist(a, b, max) {
 function lookup(t) {
   if (LOOKUP.has(t)) return LOOKUP.get(t);
   if (t.length < 4) return null;
+  const st = STEMS.find(([stem]) => t.startsWith(stem));
+  if (st) return [st[1], st[2]];
   const max = t.length >= 8 ? 2 : 1;
   let best = null, bd = max + 1;
   for (const [w, v] of LOOKUP) {
@@ -299,7 +314,7 @@ function lookup(t) {
 function parseCommand(raw) {
   const text = raw.trim();
   const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const tags = { action: [], shape: [], color: [], layer: [], pos: [], size: [], all: [], fill: [] };
+  const tags = { action: [], shape: [], color: [], layer: [], pos: [], size: [], all: [], fill: [], amt: [] };
   let count = 1;
   for (const t of norm.split(/[^a-z0-9#]+/).filter(Boolean)) {
     if (/^#[0-9a-f]{6}$/.test(t)) { tags.color.push(t); continue; }
@@ -310,8 +325,12 @@ function parseCommand(raw) {
   }
   const has = (k) => tags[k].length > 0;
   const a = (n) => tags.action.includes(n);
-  const colorKey = tags.color[0];
-  const col = colorKey ? (COLORS[colorKey] || colorKey) : null;
+  const colorKey = tags.color[tags.color.length - 1]; // nová/cílová barva = poslední
+  const colors = tags.color.map(k => COLORS[k] || k);
+  const col = colors.length ? colors[colors.length - 1] : null;
+  const fromCol = colors.length > 1 ? colors[0] : null; // "oranžovou na modrou": z → na
+  const smallAmt = tags.amt.includes('small') || tags.size.includes('small');
+  const bigAmt = tags.amt.includes('big') || tags.size.includes('big');
   const colLabel = colorKey && COLOR_CS[colorKey] ? ` · ${COLOR_CS[colorKey]}` : '';
   const sel = { type: tags.shape[0] || null, color: col, all: has('all') };
 
@@ -345,23 +364,26 @@ function parseCommand(raw) {
     return { ops: tags.layer.map(name => ({ op: 'layer', name, on: true })), msg: `Zobrazeno: ${tags.layer.map(l => LAYER_CS[l]).join(', ')}` };
   }
 
-  const isMod = a('move') || a('bigger') || a('smaller') || a('blink') || a('stop') || a('recolor') || (a('make') && !has('shape'));
+  const twoColors = colors.length > 1 && !a('show') && !has('layer');
+  const isMod = a('move') || a('bigger') || a('smaller') || a('blink') || a('stop') || a('recolor') || twoColors || (a('make') && !has('shape'));
   if (isMod) {
     const set = {}, rel = {};
-    const recolor = a('recolor') || a('make');
-    if (col && recolor) { set.color = col; sel.color = null; }
-    if (a('bigger')) rel.scale = 1.4;
-    if (a('smaller')) rel.scale = 0.7;
-    if ((a('make') || a('recolor')) && has('size')) rel.scale = tags.size[0] === 'big' ? 1.5 : 0.65;
+    const recolor = a('recolor') || a('make') || twoColors;
+    if (col && recolor) { set.color = col; sel.color = fromCol; }
+    if (a('bigger')) rel.scale = smallAmt ? 1.15 : bigAmt ? 1.8 : 1.4;
+    else if (a('smaller')) rel.scale = smallAmt ? 0.87 : bigAmt ? 0.5 : 0.7;
+    else if ((a('make') || a('recolor')) && has('size')) rel.scale = tags.size[0] === 'big' ? 1.5 : 0.65;
     if (a('blink')) set.blink = true;
     if (a('stop')) set.blink = false;
     if (a('move')) {
-      if (tags.pos.includes('left')) rel.dx = -0.25;
-      if (tags.pos.includes('right')) rel.dx = 0.25;
-      if (tags.pos.includes('up')) rel.dy = -0.25;
-      if (tags.pos.includes('down')) rel.dy = 0.25;
+      const step = smallAmt ? 0.1 : bigAmt ? 0.5 : 0.25;
+      if (tags.pos.includes('left')) rel.dx = -step;
+      if (tags.pos.includes('right')) rel.dx = step;
+      if (tags.pos.includes('up')) rel.dy = -step;
+      if (tags.pos.includes('down')) rel.dy = step;
       if (tags.pos.includes('center')) { set.x = 0; set.y = 0; }
     }
+    if (!Object.keys(set).length && !Object.keys(rel).length) return null; // např. posun bez směru → Gemini
     return { ops: [{ op: 'modify', sel, set, rel }], msg: 'Upraveno.' };
   }
 
@@ -382,6 +404,7 @@ function parseCommand(raw) {
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const hexOf = (c) => COLORS[String(c).toLowerCase()] || c;
 const matchEl = (e, sel) => (!sel.type || e.type === sel.type) && (!sel.color || e.color === sel.color);
 
 function cleanEl(o) {
@@ -412,7 +435,8 @@ function applyOps(ops) {
         n++; break;
       case 'remove': {
         const before = state.custom.length;
-        state.custom = state.custom.filter(e => !matchEl(e, o));
+        const rsel = { type: o.type, color: o.color && hexOf(o.color) };
+        state.custom = state.custom.filter(e => !matchEl(e, rsel));
         n += before - state.custom.length; break;
       }
       case 'undoLast': if (state.custom.pop()) n++; break;
@@ -429,12 +453,14 @@ function applyOps(ops) {
         if (o.name in state.layers) { state.layers[o.name] = !!o.on; n++; }
         break;
       case 'modify': {
-        const sel = o.sel || {};
+        const sel0 = o.sel || {};
+        const sel = { ...sel0, color: sel0.color && hexOf(sel0.color) };
         let targets = sel.all ? state.custom : state.custom.filter(e => matchEl(e, sel));
         if (!sel.all && !sel.type && !sel.color && state.custom.length) targets = [state.custom[state.custom.length - 1]];
         for (const e of targets) {
           const set = o.set || {}, rel = o.rel || {};
-          if (set.color) e.color = set.color;
+          const nc = set.color && hexOf(set.color);
+          if (nc && /^#[0-9a-f]{6}$/i.test(nc)) e.color = nc;
           if (set.blink !== undefined) e.blink = !!set.blink;
           if (set.x !== undefined) e.x = clamp(set.x, -1, 1);
           if (set.y !== undefined) e.y = clamp(set.y, -1, 1);
@@ -450,6 +476,23 @@ function applyOps(ops) {
   return n;
 }
 
+
+const OPS_DOC = `Pilot může chtít změnit vzhled HUDu (přidat, odebrat, posunout, zvětšit, přebarvit tvary, skrýt části). Pak napiš krátkou větu a na ÚPLNÝ KONEC odpovědi přidej tag [HUD:[...]] s polem operací v JSONu (bez markdownu). Na běžné otázky tag nepřidávej.
+Operace:
+{"op":"add","type":"circle|ring|square|rectangle|triangle|line|cross|star|diamond|text","color":"red|green|blue|yellow|orange|purple|white|cyan|pink|gray nebo #rrggbb","fill":true,"x":-1..1,"y":-1..1,"size":0.3..3,"text":"jen pro text","blink":false}
+{"op":"modify","sel":{"type":"circle","color":"orange","all":false},"set":{"color":"blue","blink":true,"x":0,"y":0},"rel":{"dx":0.1,"dy":0,"scale":1.2}}  (sel bez type/color = poslední prvek; dx/dy = posun, 0.1 je kousek, 0.25 běžně)
+{"op":"remove","type":"...","color":"..."} | {"op":"clearAll"} | {"op":"undoLast"} | {"op":"restore"} | {"op":"reset"}
+{"op":"layer","name":"frame|compass|reticle|panels|jarvis","on":true|false}
+Souřadnice: x -1 vlevo … 1 vpravo, y -1 nahoře … 1 dole, střed 0,0. Složité obrazce skládej z více operací.
+Příklad: "změň oranžovou na modrou" → [HUD:[{"op":"modify","sel":{"color":"orange"},"set":{"color":"blue"}}]]`;
+
+function buildAssistantSystem() {
+  const nameOf = (hex) => Object.keys(COLORS).find(k => COLORS[k] === hex) || hex;
+  const els = state.custom.map(({ type, color, x, y, size, blink }) => ({ type, color: nameOf(color), x: +x.toFixed(2), y: +y.toFixed(2), size: +size.toFixed(2), blink }));
+  const vis = Object.entries(state.layers).filter(([, v]) => v).map(([k]) => k).join(', ') || 'žádné';
+  return `${buildJarvisSystemInstruction()}\n\n${OPS_DOC}\nPrvky na HUDu: ${JSON.stringify(els)}\nViditelné části HUDu: ${vis}`;
+}
+
 function announce(msg, isError = false) {
   state.jarvisResponse = msg;
   state.jarvisStatus = isError ? 'ERROR' : 'STANDBY';
@@ -457,40 +500,20 @@ function announce(msg, isError = false) {
   if (!isError) audio.playModeSwitch();
 }
 
-const OPS_SYSTEM = `Jsi J.A.R.V.I.S. Převeď příkaz pilota (česky nebo anglicky) na úpravu HUDu. Odpověz POUZE JSON polem operací, bez markdownu a bez textu navíc.
-Operace:
-{"op":"add","type":"circle|ring|square|rectangle|triangle|line|cross|star|diamond|text","color":"red|green|blue|yellow|orange|purple|white|cyan|pink|gray nebo #rrggbb","fill":true,"x":-1..1,"y":-1..1,"size":0.3..3,"text":"jen pro text","blink":false}
-{"op":"remove","type":"...","color":"..."} | {"op":"clearAll"} | {"op":"undoLast"} | {"op":"restore"} | {"op":"reset"}
-{"op":"layer","name":"frame|compass|reticle|panels|jarvis","on":true|false}
-Souřadnice: x -1 vlevo … 1 vpravo, y -1 nahoře … 1 dole, střed je 0,0. Složité tvary skládej z více operací.
-Aktuální prvky: `;
-
 async function handleCommand(raw) {
   const text = (raw || '').trim();
   if (!text) return;
   state.jarvisUserTranscript = text;
-  const chat = /^(?:chat|\?)\s*(.+)$/i.exec(text); // "chat <otázka>" = původní konverzace s AI
-  if (chat) return runJarvis([{ text: chat[1] }], chat[1], false);
-
-  const res = parseCommand(text);
+  const res = parseCommand(text); // rychlé lokální příkazy (bez API)
   if (res) {
     const n = applyOps(res.ops);
     return announce(n ? res.msg : 'Není co upravit.', !n);
   }
-  if (!getActiveApiKey()) return announce(`Nerozumím příkazu: ${text}`, true);
-  try {
-    state.jarvisStatus = 'THINKING';
-    state.jarvisResponse = 'Přemýšlím...';
-    const out = await callGemini([{ role: 'user', parts: [{ text }] }], {
-      temperature: 0.2,
-      system: OPS_SYSTEM + JSON.stringify(state.custom.map(({ type, color, x, y, size }) => ({ type, color, x, y, size })))
-    });
-    const m = /\[[\s\S]*\]/.exec(out);
-    const n = m ? applyOps(JSON.parse(m[0])) : 0;
-    announce(n ? 'Provedeno, pane.' : `Nerozumím příkazu: ${text}`, !n);
-  } catch (err) {
-    announce(`Nerozumím příkazu (${err.message === 'NO_KEY' ? 'chybí API klíč' : err.message})`, true);
+  if (!getActiveApiKey()) {
+    const move = /move|posun|presun/.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
+    return announce(move ? 'Řekni i směr: vlevo / vpravo / nahoru / dolů.' : `Nerozumím příkazu: ${text} (na volné dotazy je potřeba API klíč)`, true);
   }
+  return runJarvis([{ text }], text, false); // volná konverzace + složitější úpravy HUDu
 }
 
 function drawCustomElements(time) {
@@ -876,7 +899,7 @@ async function callGemini(contents, { temperature = 0.6, noThinking = false, onT
 
 // bez značek [CMD:...] (i nedokončených), markdownu a úvodních mezer
 function cleanReply(t) {
-  return t.replace(/\[CMD:[A-Z0-9_:]*\]/g, '').replace(/\[[^\]]*$/, '')
+  return t.replace(/\[HUD:[\s\S]*$/, '').replace(/\[CMD:[A-Z0-9_:]*\]/g, '').replace(/\[[^\]]*$/, '')
     .replace(/[*_`#>]/g, '').replace(/^\s+/, '');
 }
 
@@ -898,6 +921,7 @@ async function runJarvis(userParts, label, isAudio) {
       [...state.chatHistory, { role: 'user', parts: userParts }],
       {
         temperature: isAudio ? 0.5 : 0.6,
+        system: buildAssistantSystem(),
         onText: (t) => { // text se zobrazuje i mluví už během streamu
           if (id !== jarvisReq) return;
           const { transcript, reply } = parse(t);
@@ -911,6 +935,11 @@ async function runJarvis(userParts, label, isAudio) {
     const { transcript, reply } = parse(full);
     if (isAudio) state.jarvisUserTranscript = transcript || label;
     processJarvisCommands(reply);
+    const hm = /\[HUD:([\s\S]*)\]\s*$/.exec(reply);
+    if (hm) {
+      try { const j = JSON.parse(hm[1]); applyOps(Array.isArray(j) ? j : [j]); }
+      catch (e) { console.warn('HUD ops z odpovědi se nepodařilo zpracovat:', e); }
+    }
     const spoken = cleanReply(reply);
     const clean = spoken.trim() || 'Rozkaz proveden, pane.';
     // historie vždy v párech user/model a začíná rolí user (Gemini to vyžaduje)
@@ -920,6 +949,7 @@ async function runJarvis(userParts, label, isAudio) {
       { role: 'model', parts: [{ text: clean }] }
     ].slice(-8);
     state.jarvisResponse = clean;
+    state.toast = { text: clean.slice(0, 110), until: performance.now() + 4500, error: false };
     speaker.finish(spoken.trim() ? spoken : clean);
   } catch (err) {
     if (id !== jarvisReq) return;
