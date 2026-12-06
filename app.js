@@ -14,7 +14,7 @@ const STORAGE_KEY_MODEL = 'mark7_gemini_model_v36';
 const state = {
   modeIndex: 0,
   get mode() { return MODES[this.modeIndex]; },
-  get palette() { return PALETTES[this.mode]; },
+  get palette() { return Object.assign({}, PALETTES[this.mode], this.theme); },
   bootProgress: 0,
   arcPower: 98.4,
   suitIntegrity: 100,
@@ -50,7 +50,9 @@ const state = {
   isVRMode: false,
 
   custom: [],   // prvky přidané příkazem (kruhy, text…)
-  layers: { frame: true, compass: true, reticle: true, panels: true, jarvis: true },
+  layers: { frame: true, compass: true, reticle: true, reactor: true, biometrics: true, gyro: true, tactical: true, jarvis: true },
+  layerFx: {},  // průhlednost / posun / měřítko jednotlivých částí HUDu
+  theme: {},    // přepsané barvy celého HUDu
   toast: null
 };
 
@@ -232,10 +234,11 @@ btnSaveApi.addEventListener('click', () => {
 });
 
 // --- HUD PŘÍKAZY (lokální parser EN/CZ s tolerancí překlepů + Gemini jako záloha) ---
-const COLORS = { red: '#ef4444', green: '#22c55e', blue: '#3b82f6', yellow: '#facc15', orange: '#f97316', purple: '#a855f7', white: '#f8fafc', cyan: '#22d3ee', pink: '#ec4899', gray: '#94a3b8' };
+const COLORS = { gold: '#fbbf24', teal: '#14b8a6', lime: '#84cc16', magenta: '#d946ef', black: '#000000', red: '#ef4444', green: '#22c55e', blue: '#3b82f6', yellow: '#facc15', orange: '#f97316', purple: '#a855f7', white: '#f8fafc', cyan: '#22d3ee', pink: '#ec4899', gray: '#94a3b8' };
 const COLOR_CS = { red: 'červená', green: 'zelená', blue: 'modrá', yellow: 'žlutá', orange: 'oranžová', purple: 'fialová', white: 'bílá', cyan: 'azurová', pink: 'růžová', gray: 'šedá' };
 const SHAPE_CS = { circle: 'kruh', ring: 'prstenec', square: 'čtverec', rectangle: 'obdélník', triangle: 'trojúhelník', line: 'čára', cross: 'kříž', star: 'hvězda', diamond: 'kosočtverec', text: 'text' };
-const LAYER_CS = { frame: 'rám', compass: 'kompas', reticle: 'zaměřovač', panels: 'panely', jarvis: 'J.A.R.V.I.S. panel' };
+const LAYER_CS = { frame: 'rám', compass: 'kompas', reticle: 'zaměřovač', panels: 'panely', reactor: 'reaktor', biometrics: 'biometrie', gyro: 'gyro', tactical: 'taktické', jarvis: 'J.A.R.V.I.S. panel' };
+const FILLERS = new Set('me the a an it this that to please jarvis one of and on in at by for is now just ten ta tu na do se si mi pls prosim hned jarvisi shape tvar object objekt element prvek hud screen obrazovka from into with my your then also znovu hele tak jo ano'.split(' '));
 const FILLED = ['circle', 'square', 'rectangle', 'triangle', 'diamond', 'star'];
 const SLOTS = [[0, 0], [0.4, 0], [-0.4, 0], [0, -0.4], [0, 0.4], [0.4, -0.35], [-0.4, -0.35], [0.4, 0.35], [-0.4, 0.35], [0.75, 0], [-0.75, 0]];
 const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, jedna: 1, jeden: 1, dva: 2, dve: 2, tri: 3, ctyri: 4, pet: 5, sest: 6, sedm: 7, osm: 8, devet: 9 };
@@ -250,6 +253,7 @@ const LEX = {
     reset: 'reset',
     restore: 'restore obnov',
     undo: 'undo zpet',
+    redo: 'redo opakuj',
     move: 'move shift presun posun',
     bigger: 'bigger larger enlarge zvetsi vetsi',
     smaller: 'smaller shrink zmensi mensi',
@@ -258,7 +262,7 @@ const LEX = {
   },
   shape: { circle: 'circle kruh kolo kruzek disk dot tecka', ring: 'ring prstenec okruh', square: 'square ctverec box', rectangle: 'rectangle rect obdelnik', triangle: 'triangle trojuhelnik', line: 'line cara usecka', cross: 'cross plus kriz', star: 'star hvezda', diamond: 'diamond kosoctverec' },
   color: { red: 'red cerveny cervena cervene', green: 'green zeleny zelena zelene', blue: 'blue modry modra modre', yellow: 'yellow zluty zluta zlute', orange: 'orange oranzovy oranzova oranzove', purple: 'purple violet fialovy fialova fialove', white: 'white bily bila bile', cyan: 'cyan azurovy azurova tyrkysovy tyrkysova', pink: 'pink ruzovy ruzova ruzove', gray: 'gray grey sedy seda sede' },
-  layer: { compass: 'compass kompas', reticle: 'reticle crosshair zamerovac', panels: 'panels panel panely', jarvis: 'jarvis ai', frame: 'frame ram okraj' },
+  layer: { compass: 'compass kompas', reticle: 'reticle crosshair zamerovac', panels: 'panels panel panely', reactor: 'reactor reaktor', biometrics: 'biometrics biometric tep srdce', gyro: 'gyro attitude', tactical: 'tactical subsystems', jarvis: 'jarvis ai', frame: 'frame ram okraj' },
   pos: { left: 'left vlevo levy levou leva levo doleva', right: 'right vpravo pravy pravou prava pravo doprava', up: 'up top upper nahore horni nahoru vys vyse', down: 'down bottom lower dole dolni dolu nize', center: 'center centre middle stred uprostred' },
   size: { big: 'big large huge giant velky velka velke obri', small: 'small tiny little maly mala male' },
   all: { all: 'all everything every vse vsechno vsechny' },
@@ -311,17 +315,19 @@ function lookup(t) {
   return best;
 }
 
-function parseCommand(raw) {
+function parseCommand(raw, strict = false) {
   const text = raw.trim();
   const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
   const tags = { action: [], shape: [], color: [], layer: [], pos: [], size: [], all: [], fill: [], amt: [] };
   let count = 1;
+  const unknown = [];
   for (const t of norm.split(/[^a-z0-9#]+/).filter(Boolean)) {
     if (/^#[0-9a-f]{6}$/.test(t)) { tags.color.push(t); continue; }
     if (/^\d+$/.test(t)) { count = Math.max(1, Math.min(9, +t)); continue; }
     if (NUM[t]) { count = NUM[t]; continue; }
     const h = lookup(t);
     if (h) tags[h[0]].push(h[1]);
+    else if (!FILLERS.has(t)) unknown.push(t);
   }
   const has = (k) => tags[k].length > 0;
   const a = (n) => tags.action.includes(n);
@@ -346,11 +352,14 @@ function parseCommand(raw) {
   const w = /(?:^|\s)(?:write|napis|napsat)\s+["“„]?(.+?)["”“]?\s*$/i.exec(text.normalize('NFD').replace(/[\u0300-\u036f]/g, ''));
   if (w) return { ops: [{ op: 'add', type: 'text', text: w[1], color: col, x: px, y: py }], msg: `Přidán text: ${w[1]}` };
 
+  if (strict && unknown.length) return null; // něco neznámého (domek, raketa…) → rozhodne Gemini
+
   if (a('reset')) return { ops: [{ op: 'reset' }], msg: 'HUD obnoven do výchozího stavu.' };
   if (a('restore') || (a('show') && has('all') && !has('shape') && !has('layer'))) {
     return { ops: [{ op: 'restore' }], msg: 'Vše zobrazeno.' };
   }
-  if (a('undo')) return { ops: [{ op: 'undoLast' }], msg: 'Poslední prvek odebrán.' };
+  if (a('undo')) return { ops: [{ op: 'undo' }], msg: 'Vráceno zpět.' };
+  if (a('redo')) return { ops: [{ op: 'redo' }], msg: 'Znovu provedeno.' };
 
   if (a('clear') || a('hide') || a('remove')) {
     if (has('layer')) {
@@ -404,93 +413,223 @@ function parseCommand(raw) {
 }
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(+v);
 const hexOf = (c) => COLORS[String(c).toLowerCase()] || c;
-const matchEl = (e, sel) => (!sel.type || e.type === sel.type) && (!sel.color || e.color === sel.color);
+const ALL_TYPES = Object.keys(SHAPE_CS).concat('path', 'polygon');
+const LAYER_GROUPS = { panels: ['reactor', 'biometrics', 'gyro', 'tactical'] };
+Object.keys(state.layers).forEach(k => { state.layerFx[k] = { a: 1, dx: 0, dy: 0, s: 1 }; });
 
-function cleanEl(o) {
-  const type = Object.keys(SHAPE_CS).includes(o.type) ? o.type : 'circle';
-  const col = COLORS[o.color] || (/^#[0-9a-f]{6}$/i.test(o.color || '') ? o.color : state.palette.primary);
-  let x = Number.isFinite(+o.x) && o.x !== null ? clamp(+o.x, -1, 1) : null;
-  let y = Number.isFinite(+o.y) && o.y !== null ? clamp(+o.y, -1, 1) : null;
-  if (x === null || y === null) { // volné místo
-    const slot = SLOTS.find(([sx, sy]) => !state.custom.some(e => Math.hypot(e.x - sx, e.y - sy) < 0.15)) || SLOTS[0];
-    [x, y] = slot;
-  }
-  return {
-    id: Math.random().toString(36).slice(2), type, color: col, x, y,
-    size: clamp(Number(o.size) || 1, 0.2, 4),
-    fill: o.fill === undefined ? FILLED.includes(type) : !!o.fill,
-    text: String(o.text || 'JARVIS').slice(0, 40), blink: !!o.blink, t0: performance.now() / 1000
-  };
+const matchEl = (e, sel) => (!sel.type || e.type === sel.type) && (!sel.color || e.color === sel.color) &&
+  (!sel.name || e.name === sel.name) && (!sel.tag || e.tag === sel.tag) && (!sel.id || e.id === sel.id);
+
+// bez upřesnění = poslední prvek; all = všechny (odpovídající) prvky
+function selectTargets(sel0) {
+  const sel = { ...(sel0 || {}) };
+  if (sel.color) sel.color = hexOf(sel.color);
+  const any = sel.type || sel.color || sel.name || sel.tag || sel.id;
+  if (sel.all) return any ? state.custom.filter(e => matchEl(e, sel)) : state.custom.slice();
+  if (!any) return state.custom.slice(-1);
+  return state.custom.filter(e => matchEl(e, sel));
 }
 
+// jediné místo, kde se hodnoty od AI/parseru čistí a omezují
+function cleanProps(o) {
+  const r = {};
+  const num = (v, lo, hi) => (isNum(v) ? clamp(+v, lo, hi) : undefined);
+  const color = (c) => { const h = c && hexOf(String(c).toLowerCase()); return /^#[0-9a-f]{6}$/i.test(h || '') ? h : undefined; };
+  if (ALL_TYPES.includes(o.type)) r.type = o.type;
+  if (Array.isArray(o.points) && o.points.length >= 2) {
+    r.d = 'M' + o.points.slice(0, 60).map(q => `${clamp(+q[0] || 0, -1, 1) * 50} ${clamp(+q[1] || 0, -1, 1) * 50}`).join(' L') + ' Z';
+    r.type = 'path';
+  }
+  if (typeof o.d === 'string') { r.d = o.d.replace(/[^MmLlHhVvCcSsQqTtAaZz0-9eE.,\s-]/g, '').slice(0, 3000); r.type = 'path'; }
+  const c = color(o.color); if (c) r.color = c;
+  const st = color(o.stroke); if (st) r.stroke = st;
+  for (const [k, lo, hi] of [['x', -1.2, 1.2], ['y', -1.2, 1.2], ['size', 0.05, 6], ['rotation', -3600, 3600], ['opacity', 0, 1], ['glow', 0, 80], ['strokeWidth', 0, 40], ['z', -100, 100]]) {
+    const v = num(o[k], lo, hi); if (v !== undefined) r[k] = v;
+  }
+  if (o.fill !== undefined) r.fill = !!o.fill;
+  if (o.blink !== undefined) r.blink = !!o.blink;
+  if (o.text !== undefined && o.text !== null) r.text = String(o.text).slice(0, 80);
+  if (o.name) r.name = String(o.name).slice(0, 30);
+  if (o.tag) r.tag = String(o.tag).slice(0, 30);
+  if (o.anim && typeof o.anim === 'object') {
+    r.anim = { spin: num(o.anim.spin, -720, 720), pulse: num(o.anim.pulse, 0, 1), speed: num(o.anim.speed, 0.1, 20), orbit: num(o.anim.orbit, 0, 1.5) };
+  }
+  if (Array.isArray(o.bind)) {
+    r.bind = o.bind.slice(0, 6)
+      .filter(b => b && ['x', 'y', 'size', 'rotation', 'opacity'].includes(b.prop) && ['heading', 'pitch', 'roll', 'hr', 'seconds'].includes(b.source))
+      .map(b => ({ prop: b.prop, source: b.source, scale: isNum(b.scale) ? +b.scale : 1, offset: isNum(b.offset) ? +b.offset : 0 }));
+  }
+  return r;
+}
+
+function cleanEl(o) {
+  const r = cleanProps(o);
+  const type = r.type || 'circle';
+  let { x, y } = r;
+  if (x === undefined || y === undefined) { // volné místo
+    const slot = SLOTS.find(([sx, sy]) => !state.custom.some(e => Math.hypot(e.x - sx, e.y - sy) < 0.15)) || SLOTS[0];
+    if (x === undefined) x = slot[0];
+    if (y === undefined) y = slot[1];
+  }
+  return Object.assign({
+    id: Math.random().toString(36).slice(2, 8), color: state.palette.primary, size: 1,
+    fill: FILLED.includes(type) || type === 'path', text: 'JARVIS', blink: false, t0: performance.now() / 1000
+  }, r, { type, x, y });
+}
+
+// ---- historie (undo/redo), uložené scény ----
+const hist = [], redoStack = [];
+let lastOpErrors = [];
+const snapshot = () => JSON.stringify({ custom: state.custom, layers: state.layers, layerFx: state.layerFx, theme: state.theme });
+function restoreSnapshot(js, withLayers = true) {
+  const o = JSON.parse(js);
+  state.custom = (o.custom || []).slice(0, 150).map(e => ({ ...e, t0: -10 }));
+  if (withLayers) Object.keys(state.layers).forEach(k => { if (o.layers && k in o.layers) state.layers[k] = !!o.layers[k]; });
+  Object.keys(state.layerFx).forEach(k => Object.assign(state.layerFx[k], (o.layerFx || {})[k]));
+  state.theme = o.theme || {};
+}
+const resetFx = () => Object.keys(state.layerFx).forEach(k => Object.assign(state.layerFx[k], { a: 1, dx: 0, dy: 0, s: 1 }));
+const persistScene = () => { try { localStorage.setItem('mark7_scene', snapshot()); } catch (e) {} };
+const safeName = (n) => String(n || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20) || 'default';
+
 function applyOps(ops) {
-  let n = 0;
-  for (const o of Array.isArray(ops) ? ops : []) {
-    if (!o || typeof o !== 'object') continue;
+  const before = snapshot();
+  let n = 0, mut = false;
+  lastOpErrors = [];
+  (Array.isArray(ops) ? ops : []).forEach((o, i) => {
+    if (!o || typeof o !== 'object') return;
+    const err = (m) => lastOpErrors.push(`op ${i + 1} (${o.op}): ${m}`);
     switch (o.op) {
       case 'add':
         state.custom.push(cleanEl(o));
-        if (state.custom.length > 80) state.custom.shift();
-        n++; break;
+        if (state.custom.length > 150) state.custom.shift();
+        n++; mut = true; break;
       case 'remove': {
-        const before = state.custom.length;
-        const rsel = { type: o.type, color: o.color && hexOf(o.color) };
-        state.custom = state.custom.filter(e => !matchEl(e, rsel));
-        n += before - state.custom.length; break;
+        const t = selectTargets(o.sel || o);
+        if (!t.length) { err('nic nevybráno'); break; }
+        state.custom = state.custom.filter(e => !t.includes(e));
+        n += t.length; mut = true; break;
       }
-      case 'undoLast': if (state.custom.pop()) n++; break;
+      case 'modify': {
+        const t = selectTargets(o.sel);
+        if (!t.length) { err('nic nevybráno'); break; }
+        const set = cleanProps(o.set || {}), rel = o.rel || {};
+        for (const e of t) {
+          Object.assign(e, set);
+          if (isNum(rel.dx)) e.x = clamp(e.x + +rel.dx, -1.2, 1.2);
+          if (isNum(rel.dy)) e.y = clamp(e.y + +rel.dy, -1.2, 1.2);
+          if (isNum(rel.scale)) e.size = clamp(e.size * +rel.scale, 0.05, 6);
+          if (isNum(rel.rotate)) e.rotation = (e.rotation || 0) + +rel.rotate;
+          n++;
+        }
+        mut = true; break;
+      }
+      case 'undoLast': if (state.custom.pop()) { n++; mut = true; } break;
+      case 'undo': { const sn = hist.pop(); if (sn) { redoStack.push(before); restoreSnapshot(sn); n++; } else err('není co vracet'); break; }
+      case 'redo': { const sn = redoStack.pop(); if (sn) { hist.push(before); restoreSnapshot(sn); n++; } else err('není co opakovat'); break; }
       case 'clearAll':
         state.custom = [];
         Object.keys(state.layers).forEach(k => { state.layers[k] = false; });
-        n++; break;
-      case 'restore': Object.keys(state.layers).forEach(k => { state.layers[k] = true; }); n++; break;
-      case 'reset':
-        state.custom = [];
+        n++; mut = true; break;
+      case 'restore':
         Object.keys(state.layers).forEach(k => { state.layers[k] = true; });
-        n++; break;
-      case 'layer':
-        if (o.name in state.layers) { state.layers[o.name] = !!o.on; n++; }
-        break;
-      case 'modify': {
-        const sel0 = o.sel || {};
-        const sel = { ...sel0, color: sel0.color && hexOf(sel0.color) };
-        let targets = sel.all ? state.custom : state.custom.filter(e => matchEl(e, sel));
-        if (!sel.all && !sel.type && !sel.color && state.custom.length) targets = [state.custom[state.custom.length - 1]];
-        for (const e of targets) {
-          const set = o.set || {}, rel = o.rel || {};
-          const nc = set.color && hexOf(set.color);
-          if (nc && /^#[0-9a-f]{6}$/i.test(nc)) e.color = nc;
-          if (set.blink !== undefined) e.blink = !!set.blink;
-          if (set.x !== undefined) e.x = clamp(set.x, -1, 1);
-          if (set.y !== undefined) e.y = clamp(set.y, -1, 1);
-          if (rel.dx) e.x = clamp(e.x + rel.dx, -1, 1);
-          if (rel.dy) e.y = clamp(e.y + rel.dy, -1, 1);
-          if (rel.scale) e.size = clamp(e.size * rel.scale, 0.2, 4);
-          n++;
+        resetFx(); n++; mut = true; break;
+      case 'reset':
+        state.custom = []; state.theme = {};
+        Object.keys(state.layers).forEach(k => { state.layers[k] = true; });
+        resetFx(); n++; mut = true; break;
+      case 'layer': {
+        let ok = false;
+        for (const nm of (LAYER_GROUPS[o.name] || [o.name])) {
+          if (!(nm in state.layers)) continue;
+          ok = true;
+          if (o.on !== undefined) state.layers[nm] = !!o.on;
+          const f = state.layerFx[nm];
+          if (isNum(o.opacity)) f.a = clamp(+o.opacity, 0, 1);
+          if (isNum(o.dx)) f.dx = clamp(+o.dx, -1, 1);
+          if (isNum(o.dy)) f.dy = clamp(+o.dy, -1, 1);
+          if (isNum(o.scale)) f.s = clamp(+o.scale, 0.3, 2.5);
         }
+        if (ok) { n++; mut = true; } else err('neznámá část HUDu');
         break;
       }
+      case 'theme':
+        if (o.reset) state.theme = {};
+        for (const k of ['primary', 'secondary', 'accent']) {
+          const c = o[k] && hexOf(String(o[k]).toLowerCase());
+          if (/^#[0-9a-f]{6}$/i.test(c || '')) state.theme[k] = c;
+        }
+        n++; mut = true; break;
+      case 'save':
+        try { localStorage.setItem('mark7_scene_' + safeName(o.name), snapshot()); n++; } catch (e) { err('uložení selhalo'); }
+        break;
+      case 'load': {
+        let js = null;
+        try { js = localStorage.getItem('mark7_scene_' + safeName(o.name)); } catch (e) {}
+        if (js) { restoreSnapshot(js); n++; mut = true; } else err('scéna neexistuje');
+        break;
+      }
+      default: err('neznámá operace');
     }
-  }
+  });
+  if (mut && n) { hist.push(before); if (hist.length > 40) hist.shift(); redoStack.length = 0; }
+  if (n) persistScene();
   return n;
 }
 
+(function restoreScene() { // poslední scéna přežije restart (vrstvy zůstávají viditelné)
+  try {
+    const js = localStorage.getItem('mark7_scene');
+    if (js) restoreSnapshot(js, false);
+  } catch (e) {}
+})();
 
-const OPS_DOC = `Pilot může chtít změnit vzhled HUDu (přidat, odebrat, posunout, zvětšit, přebarvit tvary, skrýt části). Pak napiš krátkou větu a na ÚPLNÝ KONEC odpovědi přidej tag [HUD:[...]] s polem operací v JSONu (bez markdownu). Na běžné otázky tag nepřidávej.
-Operace:
-{"op":"add","type":"circle|ring|square|rectangle|triangle|line|cross|star|diamond|text","color":"red|green|blue|yellow|orange|purple|white|cyan|pink|gray nebo #rrggbb","fill":true,"x":-1..1,"y":-1..1,"size":0.3..3,"text":"jen pro text","blink":false}
-{"op":"modify","sel":{"type":"circle","color":"orange","all":false},"set":{"color":"blue","blink":true,"x":0,"y":0},"rel":{"dx":0.1,"dy":0,"scale":1.2}}  (sel bez type/color = poslední prvek; dx/dy = posun, 0.1 je kousek, 0.25 běžně)
-{"op":"remove","type":"...","color":"..."} | {"op":"clearAll"} | {"op":"undoLast"} | {"op":"restore"} | {"op":"reset"}
-{"op":"layer","name":"frame|compass|reticle|panels|jarvis","on":true|false}
-Souřadnice: x -1 vlevo … 1 vpravo, y -1 nahoře … 1 dole, střed 0,0. Složité obrazce skládej z více operací.
-Příklad: "změň oranžovou na modrou" → [HUD:[{"op":"modify","sel":{"color":"orange"},"set":{"color":"blue"}}]]`;
+const OPS_DOC = `Jsi mozek HUDu. Pilot říká CO chce, ty rozhodneš JAK a provedeš to sám pomocí operací. Nikdy neodpovídej, že něco nejde: složíš to z primitiv (kruh, čtverec, čára, text, libovolná vektorová cesta SVG), animací, napojení na živá data a změn vzhledu celého HUDu. HUD vidíš na přiloženém snímku (s mřížkou x/y) a jeho stav znáš níže. "to", "ten", "ho" = poslední zmiňovaný/vytvořený prvek. Neptej se, pokud to jde rozumně odhadnout.
+Odpověz jednou krátkou větou česky a na ÚPLNÝ KONEC přidej [HUD:[...]] (JSON pole operací, bez markdownu). U běžných otázek tag vynech.
+PRVEK (u add; stejná pole jdou i do "set" u modify): type circle|ring|square|rectangle|triangle|line|cross|star|diamond|text|path; name (pro odkazování); tag (skupina, např. "domek"); x,y -1..1 (0,0 střed, +x doprava, +y dolů); size (1 = poloměr 90 px); rotation (stupně); color a stroke (jméno nebo #rrggbb); fill; opacity 0..1; glow 0..80; strokeWidth; z (pořadí); blink; text (šablony {hr} {heading} {dir} {pitch} {roll} {mode} {lock} {time} {date}); d = SVG cesta v souřadnicích -50..50 (libovolný tvar: šipka, domek, raketa, logo…) nebo points [[x,y],...] -1..1; anim {spin: °/s, pulse: 0..1, speed, orbit: 0..1}; bind [{prop: x|y|size|rotation|opacity, source: heading|pitch|roll|hr|seconds, scale, offset}] = napojení na živá data.
+OPERACE: {"op":"add",...prvek} | {"op":"modify","sel":{"name"|"tag"|"type"|"color"|"all":true},"set":{...pole prvku},"rel":{"dx","dy","scale","rotate"}} (prázdný sel = poslední prvek; dx/dy: 0.1 kousek, 0.25 běžně) | {"op":"remove","sel":{...}} | {"op":"clearAll"} | {"op":"undo"} | {"op":"redo"} | {"op":"restore"} | {"op":"reset"} | {"op":"layer","name":"frame|compass|reticle|reactor|biometrics|gyro|tactical|jarvis|panels","on":true,"opacity":0..1,"dx":-1..1,"dy":-1..1,"scale":0.3..2.5} (původní části HUDu: skrýt, zprůhlednit, posunout, změnit velikost) | {"op":"theme","primary":"#hex","secondary":"#hex","accent":"#hex"} nebo {"op":"theme","reset":true} (barvy celého HUDu) | {"op":"save","name":"x"} | {"op":"load","name":"x"}.
+Složité věci skládej z více prvků se stejným tag. Příklady:
+"změň oranžovou na modrou" → [HUD:[{"op":"modify","sel":{"color":"orange"},"set":{"color":"blue"}}]]
+"ukaž můj tep vpravo nahoře červeně" → [HUD:[{"op":"add","type":"text","name":"tep","text":"{hr} BPM","x":0.7,"y":-0.8,"color":"red","size":1.2}]]
+"udělej celý HUD červený" → [HUD:[{"op":"theme","primary":"#ef4444","secondary":"#b91c1c","accent":"#fee2e2"}]]
+"šipka ukazující sever" → [HUD:[{"op":"add","type":"path","name":"sever","d":"M0 -45 L20 30 L0 15 L-20 30 Z","color":"white","bind":[{"prop":"rotation","source":"heading","scale":-1}]}]]
+"posuň kompas dolů a zmenši panely" → [HUD:[{"op":"layer","name":"compass","dy":0.3},{"op":"layer","name":"panels","scale":0.8}]]`;
 
 function buildAssistantSystem() {
   const nameOf = (hex) => Object.keys(COLORS).find(k => COLORS[k] === hex) || hex;
-  const els = state.custom.map(({ type, color, x, y, size, blink }) => ({ type, color: nameOf(color), x: +x.toFixed(2), y: +y.toFixed(2), size: +size.toFixed(2), blink }));
-  const vis = Object.entries(state.layers).filter(([, v]) => v).map(([k]) => k).join(', ') || 'žádné';
-  return `${buildJarvisSystemInstruction()}\n\n${OPS_DOC}\nPrvky na HUDu: ${JSON.stringify(els)}\nViditelné části HUDu: ${vis}`;
+  const r2 = (v) => Math.round(v * 100) / 100;
+  const els = state.custom.slice(-60).map(e => ({
+    name: e.name, tag: e.tag, type: e.type, color: nameOf(e.color), x: r2(e.x), y: r2(e.y), size: r2(e.size),
+    rotation: e.rotation || undefined, text: e.type === 'text' ? e.text : undefined, blink: e.blink || undefined
+  }));
+  const layers = Object.fromEntries(Object.keys(state.layers).map(k => {
+    const f = state.layerFx[k];
+    return [k, state.layers[k] ? (f.a < 1 || f.dx || f.dy || f.s !== 1 ? `zapnuto (opacity ${f.a}, dx ${f.dx}, dy ${f.dy}, scale ${f.s})` : 'zapnuto') : 'skryto'];
+  }));
+  let saved = [];
+  try { saved = Object.keys(localStorage).filter(k => k.startsWith('mark7_scene_')).map(k => k.slice(12)); } catch (e) {}
+  return `${buildJarvisSystemInstruction()}\n\n${OPS_DOC}\n\nSTAV HUDU:\nvlastní prvky (poslední je nejnovější): ${JSON.stringify(els)}\nčásti HUDu: ${JSON.stringify(layers)}\nbarvy tématu: ${JSON.stringify(state.palette)}\nuložené scény: ${JSON.stringify(saved)}`;
+}
+
+// snímek HUDu s mřížkou, aby AI viděla, co je kde (souřadnice x,y -1..1)
+function hudSnapshot() {
+  try {
+    const W = 960, H = 540, k = W / HUD_W;
+    const c = document.createElement('canvas');
+    c.width = W; c.height = H;
+    const g = c.getContext('2d');
+    g.fillStyle = '#05080c'; g.fillRect(0, 0, W, H);
+    g.drawImage(hudCanvas, 0, 0, W, H);
+    g.strokeStyle = 'rgba(255,255,255,0.18)'; g.fillStyle = 'rgba(255,255,255,0.55)'; g.font = '13px monospace'; g.lineWidth = 1;
+    for (const v of [-1, -0.5, 0, 0.5, 1]) {
+      const px = (HUD_W / 2 + v * 880) * k, py = (HUD_H / 2 + v * 480) * k;
+      g.beginPath(); g.moveTo(px, 0); g.lineTo(px, H); g.moveTo(0, py); g.lineTo(W, py); g.stroke();
+      g.fillText(`x${v}`, px + 3, 12); g.fillText(`y${v}`, 3, py - 3);
+    }
+    return c.toDataURL('image/jpeg', 0.6).split(',')[1];
+  } catch (e) { return null; }
 }
 
 function announce(msg, isError = false) {
@@ -504,7 +643,7 @@ async function handleCommand(raw) {
   const text = (raw || '').trim();
   if (!text) return;
   state.jarvisUserTranscript = text;
-  const res = parseCommand(text); // rychlé lokální příkazy (bez API)
+  const res = parseCommand(text, !!getActiveApiKey()); // rychlá cesta jen pro plně srozumitelné jednoduché příkazy
   if (res) {
     const n = applyOps(res.ops);
     return announce(n ? res.msg : 'Není co upravit.', !n);
@@ -513,31 +652,81 @@ async function handleCommand(raw) {
     const move = /move|posun|presun/.test(text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase());
     return announce(move ? 'Řekni i směr: vlevo / vpravo / nahoru / dolů.' : `Nerozumím příkazu: ${text} (na volné dotazy je potřeba API klíč)`, true);
   }
-  return runJarvis([{ text }], text, false); // volná konverzace + složitější úpravy HUDu
+  const shot = hudSnapshot();
+  return runJarvis(shot ? [{ inlineData: { mimeType: 'image/jpeg', data: shot } }, { text }] : [{ text }], text, false);
+}
+
+const pathCache = new Map();
+
+function fillTemplate(str) {
+  const d = new Date(), pad = (v) => String(v).padStart(2, '0');
+  const hd = ((Math.round(state.heading) % 360) + 360) % 360;
+  const vars = {
+    hr: state.bleConnected && state.heartRate > 0 ? state.heartRate : '--', heading: hd, dir: getCardinalDirection(hd),
+    pitch: Math.round(state.pitchDeg), roll: Math.round(state.rollDeg), mode: state.mode, lock: state.targetLocked ? 'LOCKED' : 'FREE',
+    time: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, date: `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`
+  };
+  return str.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
+}
+
+// každá část původního HUDu má vlastní průhlednost / posun / měřítko
+function layerBegin(name) {
+  const f = state.layerFx[name];
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = state.layers[name] ? f.a : 0;
+  if (f.dx || f.dy || f.s !== 1) {
+    ctx.translate(HUD_W / 2 + f.dx * HUD_W / 2, HUD_H / 2 + f.dy * HUD_H / 2);
+    ctx.scale(f.s, f.s);
+    ctx.translate(-HUD_W / 2, -HUD_H / 2);
+  }
 }
 
 function drawCustomElements(time) {
   const now = performance.now() / 1000;
   const cx = HUD_W / 2, cy = HUD_H / 2;
-  for (const el of state.custom) {
+  const tel = { heading: state.heading, pitch: state.pitchDeg, roll: state.rollDeg, hr: state.heartRate, seconds: time };
+  const order = state.custom.slice().sort((a, b) => (a.z || 0) - (b.z || 0));
+  for (const el of order) {
+    let { x, y, size, rotation = 0, opacity = 1 } = el;
+    for (const b of el.bind || []) { // napojení na živá data
+      const v = (tel[b.source] || 0) * b.scale + b.offset;
+      if (b.prop === 'x') x = v; else if (b.prop === 'y') y = v; else if (b.prop === 'size') size = v;
+      else if (b.prop === 'rotation') rotation = v; else opacity = v;
+    }
+    const an = el.anim || {}, sp = an.speed || 3;
+    if (an.spin) rotation += an.spin * time;
+    if (an.pulse) size *= 1 + an.pulse * Math.sin(time * sp);
+    if (an.orbit) { x += an.orbit * Math.cos(time * sp * 0.5); y += an.orbit * Math.sin(time * sp * 0.5) * 0.6; }
     const age = now - el.t0;
     const pop = age < 0.35 ? 1 - Math.pow(1 - age / 0.35, 3) : 1;
-    const r = 90 * el.size * pop;
+    const r = 90 * Math.max(0.01, size) * pop;
     ctx.save();
-    ctx.translate(cx + el.x * 880, cy + el.y * 480);
-    ctx.globalAlpha = el.blink ? 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(time * 7)) : 1;
-    ctx.shadowColor = el.color; ctx.shadowBlur = 28;
-    ctx.fillStyle = el.color; ctx.strokeStyle = el.color;
-    ctx.lineWidth = Math.max(4, r * (el.type === 'ring' ? 0.22 : 0.12));
+    ctx.translate(cx + x * 880, cy + y * 480);
+    ctx.rotate(rotation * Math.PI / 180);
+    ctx.globalAlpha = clamp(opacity, 0, 1) * (el.blink ? 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(time * 7)) : 1);
+    ctx.shadowColor = el.color; ctx.shadowBlur = el.glow ?? 28;
+    ctx.fillStyle = el.color; ctx.strokeStyle = el.stroke || el.color;
+    ctx.lineWidth = el.strokeWidth || Math.max(4, r * (el.type === 'ring' ? 0.22 : 0.12));
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
-    ctx.beginPath();
     if (el.type === 'text') {
-      ctx.font = `bold ${Math.round(52 * el.size * pop)}px monospace`;
+      ctx.font = `bold ${Math.round(52 * Math.max(0.05, size) * pop)}px monospace`;
       ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
-      ctx.fillText(el.text, 0, 0);
+      ctx.fillText(fillTemplate(el.text || ''), 0, 0);
       ctx.restore();
       continue;
     }
+    if (el.type === 'path') {
+      let p2 = pathCache.get(el.d);
+      if (!p2) { try { p2 = new Path2D(el.d || ''); } catch (e) { p2 = new Path2D(); } pathCache.set(el.d, p2); }
+      const k = r / 50;
+      ctx.scale(k, k);
+      ctx.lineWidth = (el.strokeWidth || Math.max(4, r * 0.08)) / k;
+      if (el.fill) ctx.fill(p2);
+      if (!el.fill || el.strokeWidth || el.stroke) ctx.stroke(p2);
+      ctx.restore();
+      continue;
+    }
+    ctx.beginPath();
     if (el.type === 'circle' || el.type === 'ring') ctx.arc(0, 0, r, 0, Math.PI * 2);
     else if (el.type === 'square') ctx.rect(-r, -r, 2 * r, 2 * r);
     else if (el.type === 'rectangle') ctx.rect(-1.6 * r, -0.9 * r, 3.2 * r, 1.8 * r);
@@ -550,9 +739,12 @@ function drawCustomElements(time) {
       }
       ctx.closePath();
     }
-    else if (el.type === 'cross') { ctx.lineWidth = r * 0.3; ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.moveTo(0, -r); ctx.lineTo(0, r); }
-    else if (el.type === 'line') { ctx.lineWidth = Math.max(6, r * 0.1); ctx.moveTo(-1.6 * r, 0); ctx.lineTo(1.6 * r, 0); }
-    if (el.fill && FILLED.concat('ring').includes(el.type)) ctx.fill(); else ctx.stroke();
+    else if (el.type === 'cross') { ctx.lineWidth = el.strokeWidth || r * 0.3; ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.moveTo(0, -r); ctx.lineTo(0, r); }
+    else if (el.type === 'line') { ctx.lineWidth = el.strokeWidth || Math.max(6, r * 0.1); ctx.moveTo(-1.6 * r, 0); ctx.lineTo(1.6 * r, 0); }
+    if (el.fill && FILLED.concat('ring').includes(el.type)) {
+      ctx.fill();
+      if (el.stroke && el.stroke !== el.color) ctx.stroke();
+    } else ctx.stroke();
     ctx.restore();
   }
 }
@@ -935,10 +1127,14 @@ async function runJarvis(userParts, label, isAudio) {
     const { transcript, reply } = parse(full);
     if (isAudio) state.jarvisUserTranscript = transcript || label;
     processJarvisCommands(reply);
+    let hudErr = '';
     const hm = /\[HUD:([\s\S]*)\]\s*$/.exec(reply);
     if (hm) {
-      try { const j = JSON.parse(hm[1]); applyOps(Array.isArray(j) ? j : [j]); }
-      catch (e) { console.warn('HUD ops z odpovědi se nepodařilo zpracovat:', e); }
+      try {
+        const j = JSON.parse(hm[1]);
+        const done = applyOps(Array.isArray(j) ? j : [j]);
+        if (!done && lastOpErrors.length) hudErr = `HUD: ${lastOpErrors[0]}`;
+      } catch (e) { hudErr = 'HUD: neplatná odpověď modelu'; console.warn(e); }
     }
     const spoken = cleanReply(reply);
     const clean = spoken.trim() || 'Rozkaz proveden, pane.';
@@ -949,7 +1145,7 @@ async function runJarvis(userParts, label, isAudio) {
       { role: 'model', parts: [{ text: clean }] }
     ].slice(-8);
     state.jarvisResponse = clean;
-    state.toast = { text: clean.slice(0, 110), until: performance.now() + 4500, error: false };
+    state.toast = { text: hudErr || clean.slice(0, 110), until: performance.now() + 4500, error: !!hudErr };
     speaker.finish(spoken.trim() ? spoken : clean);
   } catch (err) {
     if (id !== jarvisReq) return;
@@ -1502,7 +1698,8 @@ function renderHudCanvas(time) {
   ctx.save();
   ctx.strokeStyle = p.secondary;
   ctx.lineWidth = 3;
-  ctx.globalAlpha = state.layers.frame ? 0.55 : 0;
+  layerBegin('frame');
+  ctx.globalAlpha *= 0.55;
   ctx.beginPath();
   ctx.moveTo(120, 60); ctx.lineTo(680, 60); ctx.lineTo(760, 110);
   ctx.lineTo(1288, 110); ctx.lineTo(1368, 60); ctx.lineTo(1928, 60);
@@ -1517,7 +1714,7 @@ function renderHudCanvas(time) {
   const cx = HUD_W / 2;
   const cy = HUD_H / 2 - 25;
 
-  ctx.globalAlpha = state.layers.compass ? 1 : 0;
+  layerBegin('compass');
   ctx.save();
   const compW = 740;
   const compX = cx - compW / 2;
@@ -1573,7 +1770,7 @@ function renderHudCanvas(time) {
   ctx.textAlign = 'center';
   ctx.fillText(`${normHeading.toString().padStart(3, '0')}° ${cardDir}`, cx, compY + 72);
 
-  ctx.globalAlpha = state.layers.reticle ? 1 : 0;
+  layerBegin('reticle');
   ctx.save();
   ctx.translate(cx, cy);
   const gyroSpin = time * 0.35 + THREE.MathUtils.degToRad(state.heading);
@@ -1649,7 +1846,7 @@ function renderHudCanvas(time) {
   }
   ctx.restore();
 
-  ctx.globalAlpha = state.layers.panels ? 1 : 0;
+  layerBegin('reactor');
   drawPanelFrame(95, 190, 350, 275, 'ARC REACTOR // POWER', p);
   const arcX = 270, arcY = 298;
   ctx.save();
@@ -1667,6 +1864,7 @@ function renderHudCanvas(time) {
   ctx.fillText(`ARMOR INTEGRITY: ${state.suitIntegrity}%`, 118, 418);
   ctx.fillText(`COMPASS SRC:     ${state.compassSource}`, 118, 444);
 
+  layerBegin('biometrics');
   drawPanelFrame(95, 490, 350, 265, 'GARMIN 965 // BLE BIOMETRICS', p);
   ctx.font = 'bold 13.5px monospace'; ctx.textAlign = 'left';
   if (state.bleConnected) {
@@ -1725,6 +1923,7 @@ function renderHudCanvas(time) {
   ctx.stroke();
   ctx.restore();
 
+  layerBegin('gyro');
   drawPanelFrame(HUD_W - 445, 190, 350, 275, '6DOF GYRO // ATTITUDE', p);
   const rx = HUD_W - 422;
   ctx.fillStyle = p.primary; ctx.font = 'bold 16px monospace'; ctx.textAlign = 'left';
@@ -1750,6 +1949,7 @@ function renderHudCanvas(time) {
   drawGyroBar('GYRO Y:', state.gyroRate.y, 4.0, 424);
   drawGyroBar('GYRO Z:', state.gyroRate.z, 4.0, 444);
 
+  layerBegin('tactical');
   drawPanelFrame(HUD_W - 445, 490, 350, 265, 'TACTICAL SUBSYSTEMS', p);
   ctx.font = '14px monospace';
   const rrText = state.rrIntervals.length > 0 ? `${Math.round(state.rrIntervals[0])} ms` : 'N/A';
@@ -1765,7 +1965,7 @@ function renderHudCanvas(time) {
     ctx.fillText(line, rx, 552 + idx * 35);
   });
 
-  ctx.globalAlpha = state.layers.jarvis ? 1 : 0;
+  layerBegin('jarvis');
   const jW = 1060, jH = 225, jX = cx - jW / 2, jY = 780;
   drawPanelFrame(jX, jY, jW, jH, `J.A.R.V.I.S. AI CORE // ${state.model.toUpperCase()}`, p);
 
@@ -1796,7 +1996,7 @@ function renderHudCanvas(time) {
   ctx.fillStyle = p.accent; ctx.font = 'bold 19px sans-serif';
   wrapText(state.jarvisResponse, jX + 148, jY + 102, jW - 175, 27, 4);
 
-  ctx.globalAlpha = state.layers.reticle ? 1 : 0;
+  layerBegin('reticle');
   if (state.mode === 'SCAN') {
     const scanY = 140 + ((Math.sin(time * 2.2) + 1) / 2) * (HUD_H - 280);
     const grad = ctx.createLinearGradient(0, scanY - 30, 0, scanY + 30);
@@ -1807,6 +2007,7 @@ function renderHudCanvas(time) {
     ctx.fillRect(150, scanY - 30, HUD_W - 300, 60);
   }
 
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
   ctx.globalAlpha = 1;
   drawCustomElements(time);
   drawToast(p);
