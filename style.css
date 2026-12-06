@@ -12,6 +12,7 @@ body {
   overflow: hidden;
   width: 100vw;
   height: 100vh;
+  height: 100dvh;
 }
 
 canvas {
@@ -26,11 +27,13 @@ canvas {
   inset: 0;
   background: radial-gradient(circle at center, #141b26 0%, #090c10 100%);
   display: flex;
-  align-items: center;
+  align-items: flex-start; /* ne center: u vyššího obsahu by se uřízl vršek a nešel doscrollovat */
   justify-content: center;
   z-index: 100;
   padding: 16px;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
 }
 
 #overlay.hidden {
@@ -38,6 +41,7 @@ canvas {
 }
 
 .boot-panel {
+  margin: auto; /* bezpečné vycentrování: když se obsah nevejde, začíná nahoře */
   max-width: 640px;
   width: 100%;
   background: rgba(18, 24, 34, 0.95);
@@ -264,7 +268,7 @@ button:disabled {
 
 #desktop-jarvis-bar {
   position: fixed;
-  bottom: 18px;
+  bottom: calc(18px + env(safe-area-inset-bottom, 0px));
   left: 50%;
   transform: translateX(-50%);
   display: flex;
@@ -283,6 +287,7 @@ button:disabled {
 
 #desktop-jarvis-bar input {
   flex: 1;
+  min-width: 0;
   background: #0b101b;
   border: 1px solid #334155;
   color: #f8fafc;
@@ -300,4 +305,38 @@ button:disabled {
 
 #desktop-jarvis-bar button.listening {
   background: #dc2626;
+}
+
+/* iOS: pole musí jít vybrat a psát do nich; font >= 16px zabrání automatickému přiblížení */
+input, textarea, select {
+  -webkit-user-select: text;
+  user-select: text;
+  -webkit-appearance: none;
+  appearance: none;
+}
+
+#gemini-api-key {
+  -webkit-text-security: disc; /* maskování bez type=password (iOS jinak nabízí správce hesel) */
+  min-width: 0;
+}
+
+details.controls-info > summary,
+details.voice-settings > summary {
+  cursor: pointer;
+  font-size: 11px;
+  letter-spacing: 1px;
+  font-weight: 700;
+  color: #94a3b8;
+  padding: 6px 0;
+  list-style: none;
+}
+
+details.controls-info > summary h3 { display: inline; }
+details.voice-settings { margin-top: 8px; }
+
+@media (max-width: 700px) {
+  input, select, textarea { font-size: 16px !important; }
+  .boot-panel { padding: 16px 14px; }
+  #overlay { padding: 10px; }
+  .api-row input { flex: 1 1 100%; }
 }

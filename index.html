@@ -2,7 +2,7 @@
 <html lang="cs">
 <head>
   <meta charset="UTF-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, viewport-fit=cover">
   <title>MARK VII // TACTICAL HUD (WebXR + BLE HR + J.A.R.V.I.S. AI)</title>
   <link rel="stylesheet" href="style.css">
   <script type="importmap">
@@ -17,7 +17,7 @@
 <body>
   <div id="overlay">
     <div class="boot-panel">
-      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v4.0</div>
+      <div class="header-line">STARK INDUSTRIES // J.A.R.V.I.S. TACTICAL INTERFACE v4.1</div>
       <h1>MARK VII HUD</h1>
       <p class="subtitle">WebXR Passthrough, 6DoF Gyro/Kompas, Garmin 965 BLE & Gemini J.A.R.V.I.S.</p>
       
@@ -31,7 +31,7 @@
       <div class="api-box">
         <label for="gemini-api-key">GEMINI API KLÍČ (ULOŽÍ SE POUZE LOKÁLNĚ DO TVÉHO PROHLÍŽEČE):</label>
         <div class="api-row">
-          <input type="password" id="gemini-api-key" placeholder="AIzaSy..." autocomplete="off">
+          <input type="text" id="gemini-api-key" placeholder="Vlož API klíč (AIzaSy...)" autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" inputmode="text" enterkeyhint="done">
           <select id="gemini-model" title="Výběr free-tier modelu">
             <option value="gemini-3.5-flash-lite">gemini-3.5-flash-lite (nejrychlejší, ~500/den)</option>
             <option value="gemini-2.5-flash-lite">gemini-2.5-flash-lite (~1000/den)</option>
@@ -41,6 +41,9 @@
           </select>
           <button id="btn-save-api" class="secondary-btn small-btn" type="button">ULOŽIT</button>
         </div>
+        <div class="api-hint">Klíč nikdy neopustí tvůj prohlížeč (jde jen přímo na generativelanguage.googleapis.com).</div>
+        <details class="voice-settings">
+          <summary>▸ NASTAVENÍ HLASU A ŘEČI</summary>
         <div class="api-row">
           <select id="voice-mode" title="Hlasový výstup">
             <option value="browser">HLAS: prohlížeč (okamžitý)</option>
@@ -66,11 +69,11 @@
           <button id="btn-test-voice" class="secondary-btn small-btn" type="button">TEST HLASU</button>
         </div>
         <div class="api-hint">Hlas Gemini TTS používá stejný klíč (free tier má limity); při chybě se automaticky použije hlas prohlížeče.</div>
-        <div class="api-hint">Klíč nikdy neopustí tvůj prohlížeč (jde jen přímo na generativelanguage.googleapis.com).</div>
+        </details>
       </div>
 
-      <div class="controls-info">
-        <h3>OVLÁDÁNÍ J.A.R.V.I.S.E & OBLEKU:</h3>
+      <details class="controls-info">
+        <summary><h3>▸ OVLÁDÁNÍ A PŘÍKAZY (rozbalit)</h3></summary>
         <ul>
           <li><strong>Řekni cokoliv (hlasem nebo textem, česky i anglicky):</strong> J.A.R.V.I.S. HUD vidí a sám ho upraví – <em>nakresli červený domek</em>, <em>ukaž můj tep vpravo nahoře</em>, <em>šipka která ukazuje sever</em>, <em>změň oranžovou na modrou</em>, <em>posuň to kousek doleva</em>, <em>udělej celý HUD zelený</em>, <em>zmenši panely a posuň kompas dolů</em>, <em>ulož to jako moje</em>, <em>vrať to zpět</em>, <em>reset</em>. Jednoduché příkazy (<em>show me yellow circle</em>, <em>clear everything</em>) se provedou okamžitě bez AI. Poslední scéna se pamatuje i po restartu.</li>
           <li><strong>Povolení mikrofonu:</strong> Klikni na <em>POVOLIT MIKROFON (J.A.R.V.I.S.)</em> — prohlížeč explicitně vyžádá přístup k mikrofonu (`getUserMedia`).</li>
@@ -81,7 +84,7 @@
           <li><strong>Esc:</strong> návrat z náhledu na monitoru do menu</li>
           <li><strong>Boční tlačítko Grip / Squeeze (klávesa C):</strong> Kalibrace Severu (0° N)</li>
         </ul>
-      </div>
+      </details>
 
       <div id="button-container">
         <button id="btn-request-mic" class="ble-btn" type="button">POVOLIT MIKROFON (J.A.R.V.I.S. HLAS)</button>
