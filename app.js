@@ -53,6 +53,8 @@ const state = {
   layers: { frame: true, compass: true, reticle: true, reactor: true, biometrics: true, gyro: true, tactical: true, jarvis: true },
   layerFx: {},  // průhlednost / posun / měřítko jednotlivých částí HUDu
   theme: {},    // přepsané barvy celého HUDu
+  rules: [],    // pravidla "když tep > 160, pak …"
+  battery: null, charging: false,
   toast: null
 };
 
@@ -234,12 +236,36 @@ btnSaveApi.addEventListener('click', () => {
 });
 
 // --- HUD PŘÍKAZY (lokální parser EN/CZ s tolerancí překlepů + Gemini jako záloha) ---
-const COLORS = { gold: '#fbbf24', teal: '#14b8a6', lime: '#84cc16', magenta: '#d946ef', black: '#000000', red: '#ef4444', green: '#22c55e', blue: '#3b82f6', yellow: '#facc15', orange: '#f97316', purple: '#a855f7', white: '#f8fafc', cyan: '#22d3ee', pink: '#ec4899', gray: '#94a3b8' };
-const COLOR_CS = { red: 'červená', green: 'zelená', blue: 'modrá', yellow: 'žlutá', orange: 'oranžová', purple: 'fialová', white: 'bílá', cyan: 'azurová', pink: 'růžová', gray: 'šedá' };
-const SHAPE_CS = { circle: 'kruh', ring: 'prstenec', square: 'čtverec', rectangle: 'obdélník', triangle: 'trojúhelník', line: 'čára', cross: 'kříž', star: 'hvězda', diamond: 'kosočtverec', text: 'text' };
+// [název, hex, české tvary slova (bez diakritiky), český popisek]
+const COLOR_TABLE = [
+  ['red', '#ef4444', 'cerveny cervena cervene', 'červená'], ['crimson', '#dc143c', 'karminovy karminova', 'karmínová'],
+  ['orange', '#f97316', 'oranzovy oranzova oranzove', 'oranžová'], ['amber', '#f59e0b', 'jantarovy jantarova', 'jantarová'],
+  ['gold', '#fbbf24', 'zlaty zlata zlate', 'zlatá'], ['yellow', '#facc15', 'zluty zluta zlute', 'žlutá'],
+  ['lime', '#84cc16', 'limetkovy limetkova', 'limetková'], ['green', '#22c55e', 'zeleny zelena zelene', 'zelená'],
+  ['emerald', '#10b981', 'smaragdovy smaragdova', 'smaragdová'], ['mint', '#6ee7b7', 'matovy matova', 'mátová'],
+  ['teal', '#14b8a6', '', 'modrozelená'], ['cyan', '#22d3ee', 'azurovy azurova', 'azurová'],
+  ['turquoise', '#2dd4bf', 'tyrkysovy tyrkysova', 'tyrkysová'], ['sky', '#38bdf8', 'nebesky nebeska', 'nebeská'],
+  ['blue', '#3b82f6', 'modry modra modre', 'modrá'], ['navy', '#1e3a8a', 'namornicky namornicka', 'námořnická'],
+  ['indigo', '#6366f1', 'indigovy indigova', 'indigová'], ['violet', '#8b5cf6', 'violovy violova', 'violová'],
+  ['purple', '#a855f7', 'fialovy fialova fialove', 'fialová'], ['magenta', '#d946ef', 'purpurovy purpurova', 'purpurová'],
+  ['pink', '#ec4899', 'ruzovy ruzova ruzove', 'růžová'], ['rose', '#fb7185', '', 'růžová'],
+  ['brown', '#a16207', 'hnedy hneda hnede', 'hnědá'], ['beige', '#d6c6a8', 'bezovy bezova', 'béžová'],
+  ['white', '#f8fafc', 'bily bila bile', 'bílá'], ['silver', '#cbd5e1', 'stribrny stribrna', 'stříbrná'],
+  ['gray', '#94a3b8', 'sedy seda sede', 'šedá'], ['black', '#000000', 'cerny cerna cerne', 'černá']
+];
+const COLORS = Object.fromEntries(COLOR_TABLE.map(([n, h]) => [n, h]));
+COLORS.grey = COLORS.gray;
+const COLOR_CS = Object.fromEntries(COLOR_TABLE.map(([n, , , cs]) => [n, cs]));
+const SHAPE_CS = {
+  circle: 'kruh', ring: 'prstenec', square: 'čtverec', rectangle: 'obdélník', triangle: 'trojúhelník', line: 'čára', cross: 'kříž', diamond: 'kosočtverec', text: 'text',
+  star: 'hvězda', ellipse: 'elipsa', ngon: 'mnohoúhelník', pentagon: 'pětiúhelník', hexagon: 'šestiúhelník', octagon: 'osmiúhelník', heart: 'srdce', arrow: 'šipka',
+  chevron: 'chevron', crescent: 'půlměsíc', bolt: 'blesk', gear: 'ozubené kolo', spiral: 'spirála', wave: 'vlna', zigzag: 'cik-cak', arc: 'oblouk', pie: 'výseč',
+  donut: 'prstenec plný', target: 'terč', crosshair: 'zaměřovač', brackets: 'rohové závorky', check: 'fajfka', xmark: 'křížek', trapezoid: 'lichoběžník',
+  parallelogram: 'rovnoběžník', semicircle: 'půlkruh', droplet: 'kapka', shield: 'štít', cloud: 'mrak', grid: 'mřížka', roundrect: 'zaoblený obdélník', capsule: 'kapsle'
+};
 const LAYER_CS = { frame: 'rám', compass: 'kompas', reticle: 'zaměřovač', panels: 'panely', reactor: 'reaktor', biometrics: 'biometrie', gyro: 'gyro', tactical: 'taktické', jarvis: 'J.A.R.V.I.S. panel' };
 const FILLERS = new Set('me the a an it this that to please jarvis one of and on in at by for is now just ten ta tu na do se si mi pls prosim hned jarvisi shape tvar object objekt element prvek hud screen obrazovka from into with my your then also znovu hele tak jo ano'.split(' '));
-const FILLED = ['circle', 'square', 'rectangle', 'triangle', 'diamond', 'star'];
+const FILLED = ['circle', 'square', 'rectangle', 'triangle', 'diamond', 'star', 'path', 'ellipse', 'ngon', 'pentagon', 'hexagon', 'octagon', 'heart', 'arrow', 'chevron', 'crescent', 'bolt', 'gear', 'pie', 'donut', 'trapezoid', 'parallelogram', 'semicircle', 'droplet', 'shield', 'cloud', 'roundrect', 'capsule'];
 const SLOTS = [[0, 0], [0.4, 0], [-0.4, 0], [0, -0.4], [0, 0.4], [0.4, -0.35], [-0.4, -0.35], [0.4, 0.35], [-0.4, 0.35], [0.75, 0], [-0.75, 0]];
 const NUM = { one: 1, two: 2, three: 3, four: 4, five: 5, six: 6, seven: 7, eight: 8, nine: 9, jedna: 1, jeden: 1, dva: 2, dve: 2, tri: 3, ctyri: 4, pet: 5, sest: 6, sedm: 7, osm: 8, devet: 9 };
 const LEX = {
@@ -260,23 +286,39 @@ const LEX = {
     blink: 'blink pulse flash blikej pulzuj',
     stop: 'stop steady prestan'
   },
-  shape: { circle: 'circle kruh kolo kruzek disk dot tecka', ring: 'ring prstenec okruh', square: 'square ctverec box', rectangle: 'rectangle rect obdelnik', triangle: 'triangle trojuhelnik', line: 'line cara usecka', cross: 'cross plus kriz', star: 'star hvezda', diamond: 'diamond kosoctverec' },
-  color: { red: 'red cerveny cervena cervene', green: 'green zeleny zelena zelene', blue: 'blue modry modra modre', yellow: 'yellow zluty zluta zlute', orange: 'orange oranzovy oranzova oranzove', purple: 'purple violet fialovy fialova fialove', white: 'white bily bila bile', cyan: 'cyan azurovy azurova tyrkysovy tyrkysova', pink: 'pink ruzovy ruzova ruzove', gray: 'gray grey sedy seda sede' },
-  layer: { compass: 'compass kompas', reticle: 'reticle crosshair zamerovac', panels: 'panels panel panely', reactor: 'reactor reaktor', biometrics: 'biometrics biometric tep srdce', gyro: 'gyro attitude', tactical: 'tactical subsystems', jarvis: 'jarvis ai', frame: 'frame ram okraj' },
+  shape: {
+    circle: 'circle kruh kolo kruzek disk dot tecka', ring: 'ring prstenec okruh', square: 'square ctverec box', rectangle: 'rectangle rect obdelnik',
+    triangle: 'triangle trojuhelnik', line: 'line cara usecka', cross: 'cross plus kriz', star: 'star hvezda', diamond: 'diamond kosoctverec',
+    ellipse: 'ellipse oval elipsa', pentagon: 'pentagon petiuhelnik', hexagon: 'hexagon sestiuhelnik', octagon: 'octagon osmiuhelnik', heart: 'heart srdce srdicko',
+    arrow: 'arrow sipka', chevron: 'chevron', crescent: 'crescent moon mesic', bolt: 'bolt lightning blesk', gear: 'gear cog', spiral: 'spiral spirala', wave: 'wave vlna',
+    arc: 'arc oblouk', pie: 'pie vysec', donut: 'donut', target: 'target terc', brackets: 'brackets bracket', check: 'checkmark fajfka', xmark: 'xmark',
+    trapezoid: 'trapezoid lichobeznik', parallelogram: 'parallelogram rovnobeznik', semicircle: 'semicircle pulkruh', droplet: 'droplet drop kapka',
+    shield: 'shield stit', cloud: 'cloud oblak', grid: 'grid mrizka', capsule: 'capsule pill kapsle'
+  },
+  color: {},
+  shade: { light: 'light pale bright svetly svetla svetle svetlo', dark: 'dark deep tmavy tmava tmave tmavo' },
+  layer: { compass: 'compass kompas', reticle: 'reticle crosshair zamerovac', panels: 'panels panel panely', reactor: 'reactor reaktor', biometrics: 'biometrics biometric tep', gyro: 'gyro attitude', tactical: 'tactical subsystems', jarvis: 'jarvis ai', frame: 'frame ram okraj' },
   pos: { left: 'left vlevo levy levou leva levo doleva', right: 'right vpravo pravy pravou prava pravo doprava', up: 'up top upper nahore horni nahoru vys vyse', down: 'down bottom lower dole dolni dolu nize', center: 'center centre middle stred uprostred' },
   size: { big: 'big large huge giant velky velka velke obri', small: 'small tiny little maly mala male' },
   all: { all: 'all everything every vse vsechno vsechny' },
   amt: { small: 'bit slightly trochu malinko kousek trosku lehce', big: 'lot far much hodne daleko' },
   fill: { fill: 'filled fill solid plny vyplneny', outline: 'outline hollow empty prazdny' }
 };
+COLOR_TABLE.forEach(([n, , cs]) => { LEX.color[n] = `${n} ${cs}`.trim(); });
+LEX.color.gray += ' grey';
 const LOOKUP = new Map();
 for (const [kind, groups] of Object.entries(LEX)) {
   for (const [canon, words] of Object.entries(groups)) words.split(' ').forEach(w => LOOKUP.set(w, [kind, canon]));
 }
 
 const STEMS = [
-  ['tyrkys', 'color', 'cyan'], ['azur', 'color', 'cyan'], ['oranz', 'color', 'orange'], ['cerven', 'color', 'red'], ['zelen', 'color', 'green'],
-  ['modr', 'color', 'blue'], ['zlut', 'color', 'yellow'], ['fial', 'color', 'purple'], ['ruzov', 'color', 'pink'], ['bil', 'color', 'white'], ['sed', 'color', 'gray'],
+  ['tyrkys', 'color', 'turquoise'], ['azur', 'color', 'cyan'], ['oranz', 'color', 'orange'], ['cerven', 'color', 'red'], ['zelen', 'color', 'green'],
+  ['modr', 'color', 'blue'], ['zlut', 'color', 'yellow'], ['zlat', 'color', 'gold'], ['fial', 'color', 'purple'], ['ruzov', 'color', 'pink'], ['bil', 'color', 'white'],
+  ['sed', 'color', 'gray'], ['cern', 'color', 'black'], ['stribr', 'color', 'silver'], ['karmin', 'color', 'crimson'], ['jantar', 'color', 'amber'], ['limet', 'color', 'lime'],
+  ['smaragd', 'color', 'emerald'], ['matov', 'color', 'mint'], ['nebes', 'color', 'sky'], ['namorn', 'color', 'navy'], ['indig', 'color', 'indigo'], ['purpur', 'color', 'magenta'],
+  ['sipk', 'shape', 'arrow'], ['srdic', 'shape', 'heart'], ['spiral', 'shape', 'spiral'], ['oblou', 'shape', 'arc'], ['mrizk', 'shape', 'grid'], ['lichobez', 'shape', 'trapezoid'],
+  ['pulkruh', 'shape', 'semicircle'], ['kapk', 'shape', 'droplet'], ['petiuhel', 'shape', 'pentagon'], ['sestiuhel', 'shape', 'hexagon'], ['osmiuhel', 'shape', 'octagon'],
+  ['elips', 'shape', 'ellipse'], ['ozuben', 'shape', 'gear'], ['mesic', 'shape', 'crescent'], ['blesk', 'shape', 'bolt'], ['fajfk', 'shape', 'check'], ['kapsl', 'shape', 'capsule'],
   ['trojuhel', 'shape', 'triangle'], ['kosoctver', 'shape', 'diamond'], ['obdeln', 'shape', 'rectangle'], ['ctver', 'shape', 'square'], ['prsten', 'shape', 'ring'],
   ['kruh', 'shape', 'circle'], ['hvezd', 'shape', 'star'], ['kriz', 'shape', 'cross'],
   ['nakresl', 'action', 'show'], ['zobraz', 'action', 'show'], ['pridej', 'action', 'show'], ['vytvor', 'action', 'show'], ['ukaz', 'action', 'show'],
@@ -318,15 +360,18 @@ function lookup(t) {
 function parseCommand(raw, strict = false) {
   const text = raw.trim();
   const norm = text.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase();
-  const tags = { action: [], shape: [], color: [], layer: [], pos: [], size: [], all: [], fill: [], amt: [] };
+  const tags = { action: [], shape: [], color: [], layer: [], pos: [], size: [], all: [], fill: [], amt: [], shade: [] };
   let count = 1;
   const unknown = [];
+  let pend = null; // světlá/tmavá platí pro nejbližší následující barvu
   for (const t of norm.split(/[^a-z0-9#]+/).filter(Boolean)) {
     if (/^#[0-9a-f]{6}$/.test(t)) { tags.color.push(t); continue; }
     if (/^\d+$/.test(t)) { count = Math.max(1, Math.min(9, +t)); continue; }
     if (NUM[t]) { count = NUM[t]; continue; }
     const h = lookup(t);
-    if (h) tags[h[0]].push(h[1]);
+    if (h && h[0] === 'shade') { pend = h[1]; continue; }
+    if (h && h[0] === 'color') { tags.color.push(pend ? shadeHex(COLORS[h[1]], pend) : h[1]); pend = null; }
+    else if (h) tags[h[0]].push(h[1]);
     else if (!FILLERS.has(t)) unknown.push(t);
   }
   const has = (k) => tags[k].length > 0;
@@ -414,8 +459,113 @@ function parseCommand(raw, strict = false) {
 
 const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
 const isNum = (v) => v !== null && v !== undefined && v !== '' && Number.isFinite(+v);
-const hexOf = (c) => COLORS[String(c).toLowerCase()] || c;
-const ALL_TYPES = Object.keys(SHAPE_CS).concat('path', 'polygon');
+
+// ---- barvy: názvy z tabulky, libovolný CSS název (140+), #rgb, rgb(), hsl(), "light blue" ----
+const _cc = (() => { try { return document.createElement('canvas').getContext('2d'); } catch (e) { return null; } })();
+function hexToRgb(h) { const n = parseInt(h.slice(1), 16); return [(n >> 16) & 255, (n >> 8) & 255, n & 255]; }
+const rgbToHex = (r, g, b) => '#' + [r, g, b].map(v => clamp(Math.round(v), 0, 255).toString(16).padStart(2, '0')).join('');
+function mixHex(a, b, t) { const A = hexToRgb(a), B = hexToRgb(b); return rgbToHex(A[0] + (B[0] - A[0]) * t, A[1] + (B[1] - A[1]) * t, A[2] + (B[2] - A[2]) * t); }
+function shadeHex(hex, mode) { return mixHex(hex, mode === 'dark' ? '#000000' : '#ffffff', 0.4); }
+function hueShift(hex, deg) {
+  const [r, g, b] = hexToRgb(hex).map(v => v / 255);
+  const mx = Math.max(r, g, b), mn = Math.min(r, g, b), l = (mx + mn) / 2, d = mx - mn;
+  if (!d) return hex;
+  const sat = l > 0.5 ? d / (2 - mx - mn) : d / (mx + mn);
+  let h = mx === r ? (g - b) / d + (g < b ? 6 : 0) : mx === g ? (b - r) / d + 2 : (r - g) / d + 4;
+  h = (((h * 60 + deg) % 360) + 360) % 360 / 360;
+  const q = l < 0.5 ? l * (1 + sat) : l + sat - l * sat, p = 2 * l - q;
+  const f = (t) => { t = (t + 1) % 1; return t < 1 / 6 ? p + (q - p) * 6 * t : t < 1 / 2 ? q : t < 2 / 3 ? p + (q - p) * (2 / 3 - t) * 6 : p; };
+  return rgbToHex(f(h + 1 / 3) * 255, f(h) * 255, f(h - 1 / 3) * 255);
+}
+function cssToHex(str) { // prohlížeč sám přeloží jakýkoliv platný CSS zápis barvy
+  if (!_cc) return undefined;
+  _cc.fillStyle = '#000001'; _cc.fillStyle = str; const a = _cc.fillStyle;
+  _cc.fillStyle = '#000002'; _cc.fillStyle = str; const b = _cc.fillStyle;
+  if (a !== b) return undefined; // neplatná barva → zůstal sentinel
+  if (/^#[0-9a-f]{6}$/i.test(a)) return a.toLowerCase();
+  const m = /^rgba?\(\s*(\d+)[,\s]+(\d+)[,\s]+(\d+)/.exec(a);
+  return m ? rgbToHex(+m[1], +m[2], +m[3]) : undefined;
+}
+function toHex(c) {
+  if (c === undefined || c === null || c === '') return undefined;
+  const s = String(c).trim().toLowerCase();
+  if (COLORS[s]) return COLORS[s];
+  if (/^#[0-9a-f]{6}$/.test(s)) return s;
+  const css = cssToHex(s); // nejdřív platný CSS název (lightblue, darkgreen, deepskyblue…), až pak odstíny
+  if (css) return css;
+  const m = /^(light|dark|pale|bright|deep)[ -]*([a-z]+)$/.exec(s);
+  if (m) { const base = toHex(m[2]); if (base) return shadeHex(base, m[1] === 'dark' || m[1] === 'deep' ? 'dark' : 'light'); }
+  return undefined;
+}
+const hexOf = (c) => toHex(c) || c;
+const THEME_PRESETS = {
+  ironman: { primary: '#f59e0b', secondary: '#b91c1c', accent: '#fde68a' }, matrix: { primary: '#22c55e', secondary: '#15803d', accent: '#bbf7d0' },
+  ice: { primary: '#7dd3fc', secondary: '#0369a1', accent: '#f0f9ff' }, sunset: { primary: '#fb7185', secondary: '#c2410c', accent: '#fed7aa' },
+  cyberpunk: { primary: '#d946ef', secondary: '#0891b2', accent: '#67e8f9' }, mono: { primary: '#e5e7eb', secondary: '#6b7280', accent: '#ffffff' },
+  blood: { primary: '#ef4444', secondary: '#7f1d1d', accent: '#fecaca' }, gold: { primary: '#fbbf24', secondary: '#92400e', accent: '#fef3c7' },
+  ocean: { primary: '#2dd4bf', secondary: '#0e7490', accent: '#ccfbf1' }, royal: { primary: '#a78bfa', secondary: '#4338ca', accent: '#ede9fe' }
+};
+
+// ---- tvary: generátory cest v souřadnicích -50..50 ----
+const f1 = (v) => Math.round(v * 10) / 10;
+const polyD = (n, rot = -90, inner = 0) => {
+  const k = inner ? n * 2 : n, pts = [];
+  for (let i = 0; i < k; i++) {
+    const a = (rot + i * 360 / k) * Math.PI / 180, r = inner && i % 2 ? 50 * inner : 50;
+    pts.push(`${f1(Math.cos(a) * r)} ${f1(Math.sin(a) * r)}`);
+  }
+  return 'M' + pts.join(' L') + ' Z';
+};
+const circleD = (r) => `M${-r} 0 A${r} ${r} 0 1 0 ${r} 0 A${r} ${r} 0 1 0 ${-r} 0 Z`;
+function arcD(e, pie) {
+  const st = isNum(e.start) ? +e.start : 0, en = isNum(e.end) ? +e.end : 270;
+  let sw = clamp(en - st, -359.9, 359.9);
+  if (Math.abs(sw) < 0.1) sw = 0.1;
+  const pt = (deg) => `${f1(Math.cos(deg * Math.PI / 180) * 50)} ${f1(Math.sin(deg * Math.PI / 180) * 50)}`;
+  return `${pie ? 'M0 0 L' : 'M'}${pt(st)} A50 50 0 ${Math.abs(sw) > 180 ? 1 : 0} ${sw > 0 ? 1 : 0} ${pt(st + sw)}${pie ? ' Z' : ''}`;
+}
+const rrectD = (rad) => { const r = f1(clamp(rad, 0, 1) * 50), a = f1(50 - r); return `M${-a} -50 L${a} -50 A${r} ${r} 0 0 1 50 ${-a} L50 ${a} A${r} ${r} 0 0 1 ${a} 50 L${-a} 50 A${r} ${r} 0 0 1 -50 ${a} L-50 ${-a} A${r} ${r} 0 0 1 ${-a} -50 Z`; };
+const GEN = {
+  ellipse: () => circleD(50),
+  pentagon: () => polyD(5), hexagon: () => polyD(6, 0), octagon: () => polyD(8, -22.5),
+  ngon: (e) => polyD(clamp(Math.round(e.sides || 5), 3, 24)),
+  star: (e) => polyD(clamp(Math.round(e.sides || 5), 3, 24), -90, isNum(e.inner) ? clamp(+e.inner, 0.1, 0.9) : 0.45),
+  heart: () => 'M0 45 C-55 5 -50 -35 -25 -38 C-10 -40 0 -30 0 -22 C0 -30 10 -40 25 -38 C50 -35 55 5 0 45 Z',
+  arrow: () => 'M-50 -12 L10 -12 L10 -35 L50 0 L10 35 L10 12 L-50 12 Z',
+  chevron: () => 'M-35 -45 L-10 -45 L35 0 L-10 45 L-35 45 L10 0 Z',
+  crescent: () => 'M29.4 -40.4 A50 50 0 1 0 29.4 40.4 A42 42 0 1 1 29.4 -40.4 Z', // vnější kruh r50 minus kruh r42 posunutý o 18 doprava
+  bolt: () => 'M10 -50 L-25 5 L-2 5 L-12 50 L28 -8 L5 -8 Z',
+  gear: (e) => {
+    const n = clamp(Math.round(e.sides || 8), 4, 16), st = 360 / n, pts = [];
+    for (let i = 0; i < n; i++) {
+      for (const [da, r] of [[-0.2, 38], [-0.12, 50], [0.12, 50], [0.2, 38]]) {
+        const a = (i + da) * st * Math.PI / 180;
+        pts.push(`${f1(Math.cos(a) * r)} ${f1(Math.sin(a) * r)}`);
+      }
+    }
+    return 'M' + pts.join(' L') + ' Z ' + circleD(16);
+  },
+  spiral: () => { let d = ''; for (let i = 0; i <= 90; i++) { const t = i / 90 * 4 * Math.PI, r = 50 * i / 90; d += `${i ? ' L' : 'M'}${f1(Math.cos(t) * r)} ${f1(Math.sin(t) * r)}`; } return d; },
+  wave: () => { let d = ''; for (let i = 0; i <= 40; i++) { const x = -50 + i * 2.5; d += `${i ? ' L' : 'M'}${x} ${f1(Math.sin(x / 50 * Math.PI * 3) * 18)}`; } return d; },
+  zigzag: () => 'M-50 15 L-33 -15 L-17 15 L0 -15 L17 15 L33 -15 L50 15',
+  arc: (e) => arcD(e, false), pie: (e) => arcD(e, true),
+  donut: (e) => circleD(50) + ' ' + circleD(f1(50 * clamp(isNum(e.inner) ? +e.inner : 0.6, 0.1, 0.9))),
+  target: () => circleD(50) + ' ' + circleD(30) + ' ' + circleD(10),
+  crosshair: () => circleD(28) + ' M-50 0 L-28 0 M28 0 L50 0 M0 -50 L0 -28 M0 28 L0 50',
+  brackets: () => 'M-50 -25 L-50 -50 L-25 -50 M25 -50 L50 -50 L50 -25 M50 25 L50 50 L25 50 M-25 50 L-50 50 L-50 25',
+  check: () => 'M-38 5 L-12 30 L38 -28', xmark: () => 'M-35 -35 L35 35 M35 -35 L-35 35',
+  trapezoid: () => 'M-30 -30 L30 -30 L50 30 L-50 30 Z', parallelogram: () => 'M-30 -30 L50 -30 L30 30 L-50 30 Z',
+  semicircle: () => 'M-50 25 A50 50 0 0 1 50 25 Z',
+  droplet: () => 'M0 -50 C25 -15 40 5 40 20 A40 40 0 0 1 -40 20 C-40 5 -25 -15 0 -50 Z',
+  shield: () => 'M0 -50 L40 -35 L40 5 C40 30 15 45 0 52 C-15 45 -40 30 -40 5 L-40 -35 Z',
+  cloud: () => 'M-28 28 A20 20 0 0 1 -30 -8 A26 26 0 0 1 18 -22 A24 24 0 0 1 36 28 Z',
+  grid: () => 'M-50 -50 L50 -50 L50 50 L-50 50 Z M-50 -17 L50 -17 M-50 17 L50 17 M-17 -50 L-17 50 M17 -50 L17 50',
+  roundrect: (e) => rrectD(isNum(e.radius) ? +e.radius : 0.3), capsule: () => rrectD(0.5)
+};
+const OUTLINE_ONLY = ['spiral', 'wave', 'zigzag', 'arc', 'target', 'crosshair', 'brackets', 'check', 'xmark', 'grid'];
+const ALL_TYPES = [...new Set(Object.keys(SHAPE_CS).concat(Object.keys(GEN), 'path', 'polygon'))];
+const SOURCES = ['heading', 'pitch', 'roll', 'hr', 'seconds', 'battery', 'second', 'minute', 'hour'];
+const BIND_PROPS = ['x', 'y', 'size', 'rotation', 'opacity', 'start', 'end', 'aspect', 'glow'];
 const LAYER_GROUPS = { panels: ['reactor', 'biometrics', 'gyro', 'tactical'] };
 Object.keys(state.layers).forEach(k => { state.layerFx[k] = { a: 1, dx: 0, dy: 0, s: 1 }; });
 
@@ -436,29 +586,39 @@ function selectTargets(sel0) {
 function cleanProps(o) {
   const r = {};
   const num = (v, lo, hi) => (isNum(v) ? clamp(+v, lo, hi) : undefined);
-  const color = (c) => { const h = c && hexOf(String(c).toLowerCase()); return /^#[0-9a-f]{6}$/i.test(h || '') ? h : undefined; };
   if (ALL_TYPES.includes(o.type)) r.type = o.type;
   if (Array.isArray(o.points) && o.points.length >= 2) {
     r.d = 'M' + o.points.slice(0, 60).map(q => `${clamp(+q[0] || 0, -1, 1) * 50} ${clamp(+q[1] || 0, -1, 1) * 50}`).join(' L') + ' Z';
     r.type = 'path';
   }
   if (typeof o.d === 'string') { r.d = o.d.replace(/[^MmLlHhVvCcSsQqTtAaZz0-9eE.,\s-]/g, '').slice(0, 3000); r.type = 'path'; }
-  const c = color(o.color); if (c) r.color = c;
-  const st = color(o.stroke); if (st) r.stroke = st;
-  for (const [k, lo, hi] of [['x', -1.2, 1.2], ['y', -1.2, 1.2], ['size', 0.05, 6], ['rotation', -3600, 3600], ['opacity', 0, 1], ['glow', 0, 80], ['strokeWidth', 0, 40], ['z', -100, 100]]) {
+  const c = toHex(o.color); if (c) r.color = c;
+  const st = toHex(o.stroke); if (st) r.stroke = st;
+  for (const [k, lo, hi] of [['x', -1.2, 1.2], ['y', -1.2, 1.2], ['size', 0.05, 6], ['rotation', -3600, 3600], ['opacity', 0, 1], ['glow', 0, 80],
+    ['strokeWidth', 0, 40], ['z', -100, 100], ['aspect', 0.1, 8], ['inner', 0.1, 0.9], ['radius', 0, 1], ['start', -720, 720], ['end', -720, 720], ['dash', 0, 60]]) {
     const v = num(o[k], lo, hi); if (v !== undefined) r[k] = v;
   }
+  if (isNum(o.sides)) r.sides = clamp(Math.round(+o.sides), 3, 24);
   if (o.fill !== undefined) r.fill = !!o.fill;
   if (o.blink !== undefined) r.blink = !!o.blink;
+  if (o.bold !== undefined) r.bold = !!o.bold;
+  if (['lighter', 'screen', 'multiply', 'overlay', 'difference', 'source-over'].includes(o.blend)) r.blend = o.blend;
+  if (['mono', 'sans', 'serif', 'display'].includes(o.font)) r.font = o.font;
+  if (['left', 'center', 'right'].includes(o.align)) r.align = o.align;
   if (o.text !== undefined && o.text !== null) r.text = String(o.text).slice(0, 80);
   if (o.name) r.name = String(o.name).slice(0, 30);
   if (o.tag) r.tag = String(o.tag).slice(0, 30);
+  if (o.gradient === null || o.gradient === false) r.gradient = null;
+  else if (o.gradient && typeof o.gradient === 'object') {
+    const to = toHex(o.gradient.to);
+    if (to) r.gradient = { to, angle: isNum(o.gradient.angle) ? clamp(+o.gradient.angle, -360, 360) : 0, radial: !!o.gradient.radial };
+  }
   if (o.anim && typeof o.anim === 'object') {
-    r.anim = { spin: num(o.anim.spin, -720, 720), pulse: num(o.anim.pulse, 0, 1), speed: num(o.anim.speed, 0.1, 20), orbit: num(o.anim.orbit, 0, 1.5) };
+    r.anim = { spin: num(o.anim.spin, -720, 720), pulse: num(o.anim.pulse, 0, 1), speed: num(o.anim.speed, 0.1, 20), orbit: num(o.anim.orbit, 0, 1.5), hue: num(o.anim.hue, -720, 720), flow: num(o.anim.flow, -20, 20) };
   }
   if (Array.isArray(o.bind)) {
-    r.bind = o.bind.slice(0, 6)
-      .filter(b => b && ['x', 'y', 'size', 'rotation', 'opacity'].includes(b.prop) && ['heading', 'pitch', 'roll', 'hr', 'seconds'].includes(b.source))
+    r.bind = o.bind.slice(0, 8)
+      .filter(b => b && BIND_PROPS.includes(b.prop) && SOURCES.includes(b.source))
       .map(b => ({ prop: b.prop, source: b.source, scale: isNum(b.scale) ? +b.scale : 1, offset: isNum(b.offset) ? +b.offset : 0 }));
   }
   return r;
@@ -475,37 +635,107 @@ function cleanEl(o) {
   }
   return Object.assign({
     id: Math.random().toString(36).slice(2, 8), color: state.palette.primary, size: 1,
-    fill: FILLED.includes(type) || type === 'path', text: 'JARVIS', blink: false, t0: performance.now() / 1000
+    fill: FILLED.includes(type), text: 'JARVIS', blink: false, t0: performance.now() / 1000
   }, r, { type, x, y });
+}
+
+function cleanRule(o) {
+  const w = o.when || {};
+  if (!SOURCES.includes(w.source) || !isNum(w.value)) return null;
+  const forbidden = ['rule', 'unrule', 'undo', 'redo', 'save', 'load'];
+  const acts = (a) => (Array.isArray(a) ? a : []).filter(x => x && typeof x === 'object' && !forbidden.includes(x.op)).slice(0, 12);
+  return {
+    name: String(o.name || 'rule').slice(0, 30),
+    when: { source: w.source, cmp: ['gt', 'gte', 'lt', 'lte', 'between', 'eq'].includes(w.cmp) ? w.cmp : 'gt', value: +w.value, value2: isNum(w.value2) ? +w.value2 : +w.value },
+    then: acts(o.then), else: acts(o.else), active: null
+  };
+}
+
+function telemetry(time) {
+  const d = new Date();
+  const second = d.getSeconds() + d.getMilliseconds() / 1000, minute = d.getMinutes() + second / 60;
+  return { heading: state.heading, pitch: state.pitchDeg, roll: state.rollDeg, hr: state.heartRate, seconds: time,
+    battery: state.battery ?? 0, second, minute, hour: (d.getHours() % 12) + minute / 60 };
+}
+
+// pravidla se vyhodnocují průběžně; akce se provedou jen při změně splnění podmínky
+function evalRules(tel) {
+  for (const r of state.rules) {
+    const w = r.when, v = tel[w.source];
+    if (w.source === 'hr' && !(state.bleConnected && state.heartRate > 0)) continue; // bez signálu nevyhodnocovat
+    if (w.source === 'battery' && state.battery == null) continue;
+    const cond = w.cmp === 'gt' ? v > w.value : w.cmp === 'gte' ? v >= w.value : w.cmp === 'lt' ? v < w.value : w.cmp === 'lte' ? v <= w.value
+      : w.cmp === 'between' ? v >= w.value && v <= w.value2 : Math.abs(v - w.value) < 0.5;
+    if (r.active !== cond) { r.active = cond; applyOps(cond ? r.then : r.else, { silent: true }); }
+  }
 }
 
 // ---- historie (undo/redo), uložené scény ----
 const hist = [], redoStack = [];
 let lastOpErrors = [];
-const snapshot = () => JSON.stringify({ custom: state.custom, layers: state.layers, layerFx: state.layerFx, theme: state.theme });
+const snapshot = () => JSON.stringify({ custom: state.custom, layers: state.layers, layerFx: state.layerFx, theme: state.theme, rules: state.rules.map(({ active, ...r }) => r) });
 function restoreSnapshot(js, withLayers = true) {
   const o = JSON.parse(js);
   state.custom = (o.custom || []).slice(0, 150).map(e => ({ ...e, t0: -10 }));
   if (withLayers) Object.keys(state.layers).forEach(k => { if (o.layers && k in o.layers) state.layers[k] = !!o.layers[k]; });
   Object.keys(state.layerFx).forEach(k => Object.assign(state.layerFx[k], (o.layerFx || {})[k]));
   state.theme = o.theme || {};
+  state.rules = (o.rules || []).slice(0, 20).map(r => ({ ...r, active: null }));
 }
 const resetFx = () => Object.keys(state.layerFx).forEach(k => Object.assign(state.layerFx[k], { a: 1, dx: 0, dy: 0, s: 1 }));
 const persistScene = () => { try { localStorage.setItem('mark7_scene', snapshot()); } catch (e) {} };
 const safeName = (n) => String(n || 'default').toLowerCase().replace(/[^a-z0-9_-]/g, '').slice(0, 20) || 'default';
+const pushEl = (el) => { state.custom.push(el); while (state.custom.length > 150) state.custom.shift(); };
 
-function applyOps(ops) {
-  const before = snapshot();
+function applyOps(ops, opts = {}) {
+  const silent = !!opts.silent;
+  const before = silent ? null : snapshot();
   let n = 0, mut = false;
-  lastOpErrors = [];
+  if (!silent) lastOpErrors = [];
   (Array.isArray(ops) ? ops : []).forEach((o, i) => {
     if (!o || typeof o !== 'object') return;
-    const err = (m) => lastOpErrors.push(`op ${i + 1} (${o.op}): ${m}`);
+    const err = (m) => { if (!silent) lastOpErrors.push(`op ${i + 1} (${o.op}): ${m}`); };
     switch (o.op) {
-      case 'add':
-        state.custom.push(cleanEl(o));
-        if (state.custom.length > 150) state.custom.shift();
+      case 'add': {
+        const ex = o.name && state.custom.find(e => e.name === String(o.name).slice(0, 30)); // stejné jméno = úprava (idempotentní)
+        if (ex) Object.assign(ex, cleanProps(o)); else pushEl(cleanEl(o));
         n++; mut = true; break;
+      }
+      case 'pattern': { // opakování prvku: line | grid | circle
+        const tpl = o.template && typeof o.template === 'object' ? o.template : {};
+        const cnt = clamp(Math.round(+o.count || 1), 1, 60), mode = o.mode || 'line';
+        const x0 = isNum(o.x) ? +o.x : 0, y0 = isNum(o.y) ? +o.y : 0;
+        for (let k = 0; k < cnt; k++) {
+          let x = x0, y = y0, rot = +tpl.rotation || 0;
+          if (mode === 'circle') {
+            const R = isNum(o.radius) ? +o.radius : 0.5, a = ((isNum(o.startAngle) ? +o.startAngle : -90) + k * 360 / cnt) * Math.PI / 180;
+            x = x0 + Math.cos(a) * R * 480 / 880; y = y0 + Math.sin(a) * R; // R v jednotkách osy y (kruh, ne elipsa)
+            if (o.orient !== false) rot += a * 180 / Math.PI + 90;
+          } else if (mode === 'grid') {
+            const cols = clamp(Math.round(+o.cols || 4), 1, 20);
+            x = x0 + (k % cols) * (isNum(o.dx) ? +o.dx : 0.2); y = y0 + Math.floor(k / cols) * (isNum(o.dy) ? +o.dy : 0.2);
+          } else { x = x0 + k * (isNum(o.dx) ? +o.dx : 0.15); y = y0 + k * (isNum(o.dy) ? +o.dy : 0); }
+          pushEl(cleanEl({ ...tpl, x, y, rotation: rot, name: tpl.name ? `${tpl.name}${k + 1}` : undefined, tag: tpl.tag || o.tag }));
+          n++;
+        }
+        mut = true; break;
+      }
+      case 'clone': {
+        const t = selectTargets(o.sel);
+        if (!t.length) { err('nic nevybráno'); break; }
+        const cnt = clamp(Math.round(+o.count || 1), 1, 30), rel = o.rel || {}, set = cleanProps(o.set || {});
+        for (const e of t) {
+          for (let k = 1; k <= cnt; k++) {
+            const c = { ...JSON.parse(JSON.stringify(e)), id: Math.random().toString(36).slice(2, 8), t0: performance.now() / 1000, name: undefined };
+            if (isNum(rel.dx)) c.x = clamp(e.x + k * +rel.dx, -1.2, 1.2);
+            if (isNum(rel.dy)) c.y = clamp(e.y + k * +rel.dy, -1.2, 1.2);
+            if (isNum(rel.scale)) c.size = clamp(e.size * Math.pow(+rel.scale, k), 0.05, 6);
+            if (isNum(rel.rotate)) c.rotation = (e.rotation || 0) + k * +rel.rotate;
+            pushEl(Object.assign(c, set)); n++;
+          }
+        }
+        mut = true; break;
+      }
       case 'remove': {
         const t = selectTargets(o.sel || o);
         if (!t.length) { err('nic nevybráno'); break; }
@@ -518,6 +748,7 @@ function applyOps(ops) {
         const set = cleanProps(o.set || {}), rel = o.rel || {};
         for (const e of t) {
           Object.assign(e, set);
+          if (set.gradient === null) delete e.gradient;
           if (isNum(rel.dx)) e.x = clamp(e.x + +rel.dx, -1.2, 1.2);
           if (isNum(rel.dy)) e.y = clamp(e.y + +rel.dy, -1.2, 1.2);
           if (isNum(rel.scale)) e.size = clamp(e.size * +rel.scale, 0.05, 6);
@@ -537,7 +768,7 @@ function applyOps(ops) {
         Object.keys(state.layers).forEach(k => { state.layers[k] = true; });
         resetFx(); n++; mut = true; break;
       case 'reset':
-        state.custom = []; state.theme = {};
+        state.custom = []; state.theme = {}; state.rules = [];
         Object.keys(state.layers).forEach(k => { state.layers[k] = true; });
         resetFx(); n++; mut = true; break;
       case 'layer': {
@@ -555,13 +786,47 @@ function applyOps(ops) {
         if (ok) { n++; mut = true; } else err('neznámá část HUDu');
         break;
       }
-      case 'theme':
+      case 'theme': {
         if (o.reset) state.theme = {};
-        for (const k of ['primary', 'secondary', 'accent']) {
-          const c = o[k] && hexOf(String(o[k]).toLowerCase());
-          if (/^#[0-9a-f]{6}$/i.test(c || '')) state.theme[k] = c;
-        }
+        const pre = THEME_PRESETS[String(o.preset || '').toLowerCase()];
+        if (o.preset && !pre) err(`neznámý preset (${Object.keys(THEME_PRESETS).join(', ')})`);
+        Object.assign(state.theme, pre || {});
+        for (const k of ['primary', 'secondary', 'accent']) { const c = toHex(o[k]); if (c) state.theme[k] = c; }
+        const bgc = toHex(o.bg);
+        if (bgc) { const [r, g, b] = hexToRgb(bgc); state.theme.bg = `rgba(${r}, ${g}, ${b}, ${isNum(o.bgOpacity) ? clamp(+o.bgOpacity, 0, 1) : 0.25})`; }
         n++; mut = true; break;
+      }
+      case 'rule': {
+        const r = cleanRule(o);
+        if (!r) { err('neplatná podmínka (source, cmp, value)'); break; }
+        const k = state.rules.findIndex(x => x.name === r.name);
+        if (k >= 0) state.rules[k] = r; else state.rules.push(r);
+        state.rules = state.rules.slice(-20);
+        n++; mut = true; break;
+      }
+      case 'unrule': {
+        const b = state.rules.length;
+        state.rules = o.all ? [] : state.rules.filter(r => r.name !== o.name);
+        if (b === state.rules.length) err('pravidlo nenalezeno'); else { n += b - state.rules.length; mut = true; }
+        break;
+      }
+      case 'mode': {
+        const k = MODES.indexOf(String(o.name || '').toUpperCase());
+        if (k >= 0) { state.modeIndex = k; audio.playModeSwitch(); n++; } else err('neznámý režim (RECON, COMBAT, FLIGHT, SCAN)');
+        break;
+      }
+      case 'lock': state.targetLocked = !!o.on; state.pulseActive = 1; n++; break;
+      case 'calibrate': calibrateNorth(); n++; break;
+      case 'sound': {
+        const c = audio.ctx;
+        if (!c) { err('zvuk není odemčený'); break; }
+        const os = c.createOscillator(), g = c.createGain();
+        os.type = ['sine', 'square', 'triangle', 'sawtooth'].includes(o.wave) ? o.wave : 'sine';
+        os.frequency.value = clamp(+o.freq || 880, 50, 4000);
+        g.gain.value = 0.08; os.connect(g); g.connect(c.destination);
+        os.start(); os.stop(c.currentTime + clamp((+o.ms || 150) / 1000, 0.03, 1.5));
+        n++; break;
+      }
       case 'save':
         try { localStorage.setItem('mark7_scene_' + safeName(o.name), snapshot()); n++; } catch (e) { err('uložení selhalo'); }
         break;
@@ -574,8 +839,10 @@ function applyOps(ops) {
       default: err('neznámá operace');
     }
   });
-  if (mut && n) { hist.push(before); if (hist.length > 40) hist.shift(); redoStack.length = 0; }
-  if (n) persistScene();
+  if (!silent) {
+    if (mut && n) { hist.push(before); if (hist.length > 40) hist.shift(); redoStack.length = 0; }
+    if (n) persistScene();
+  }
   return n;
 }
 
@@ -586,16 +853,39 @@ function applyOps(ops) {
   } catch (e) {}
 })();
 
-const OPS_DOC = `Jsi mozek HUDu. Pilot říká CO chce, ty rozhodneš JAK a provedeš to sám pomocí operací. Nikdy neodpovídej, že něco nejde: složíš to z primitiv (kruh, čtverec, čára, text, libovolná vektorová cesta SVG), animací, napojení na živá data a změn vzhledu celého HUDu. HUD vidíš na přiloženém snímku (s mřížkou x/y) a jeho stav znáš níže. "to", "ten", "ho" = poslední zmiňovaný/vytvořený prvek. Neptej se, pokud to jde rozumně odhadnout.
+try { // stav baterie zařízení pro {battery} a bind source "battery"
+  navigator.getBattery?.().then(b => {
+    const u = () => { state.battery = Math.round(b.level * 100); state.charging = b.charging; };
+    u(); b.addEventListener('levelchange', u); b.addEventListener('chargingchange', u);
+  }).catch(() => {});
+} catch (e) {}
+
+const OPS_DOC = `Jsi mozek HUDu. Pilot říká CO chce, ty rozhodneš JAK a provedeš to sám pomocí operací. Nikdy neodpovídej, že něco nejde: složíš to z primitiv, animací, napojení na živá data, pravidel a změn vzhledu celého HUDu. HUD vidíš na přiloženém snímku (s mřížkou x/y) a jeho stav znáš níže. "to", "ten", "ho" = poslední zmiňovaný/vytvořený prvek. Neptej se, pokud to jde rozumně odhadnout.
 Odpověz jednou krátkou větou česky a na ÚPLNÝ KONEC přidej [HUD:[...]] (JSON pole operací, bez markdownu). U běžných otázek tag vynech.
-PRVEK (u add; stejná pole jdou i do "set" u modify): type circle|ring|square|rectangle|triangle|line|cross|star|diamond|text|path; name (pro odkazování); tag (skupina, např. "domek"); x,y -1..1 (0,0 střed, +x doprava, +y dolů); size (1 = poloměr 90 px); rotation (stupně); color a stroke (jméno nebo #rrggbb); fill; opacity 0..1; glow 0..80; strokeWidth; z (pořadí); blink; text (šablony {hr} {heading} {dir} {pitch} {roll} {mode} {lock} {time} {date}); d = SVG cesta v souřadnicích -50..50 (libovolný tvar: šipka, domek, raketa, logo…) nebo points [[x,y],...] -1..1; anim {spin: °/s, pulse: 0..1, speed, orbit: 0..1}; bind [{prop: x|y|size|rotation|opacity, source: heading|pitch|roll|hr|seconds, scale, offset}] = napojení na živá data.
-OPERACE: {"op":"add",...prvek} | {"op":"modify","sel":{"name"|"tag"|"type"|"color"|"all":true},"set":{...pole prvku},"rel":{"dx","dy","scale","rotate"}} (prázdný sel = poslední prvek; dx/dy: 0.1 kousek, 0.25 běžně) | {"op":"remove","sel":{...}} | {"op":"clearAll"} | {"op":"undo"} | {"op":"redo"} | {"op":"restore"} | {"op":"reset"} | {"op":"layer","name":"frame|compass|reticle|reactor|biometrics|gyro|tactical|jarvis|panels","on":true,"opacity":0..1,"dx":-1..1,"dy":-1..1,"scale":0.3..2.5} (původní části HUDu: skrýt, zprůhlednit, posunout, změnit velikost) | {"op":"theme","primary":"#hex","secondary":"#hex","accent":"#hex"} nebo {"op":"theme","reset":true} (barvy celého HUDu) | {"op":"save","name":"x"} | {"op":"load","name":"x"}.
+PRVEK (u add; stejná pole jdou i do "set" u modify). Pokud skládáš více prvků, dej každému x,y (jinak se rozmístí automaticky). Add se stejným name prvek přepíše (idempotentní).
+ type: circle ring square rectangle triangle line cross diamond ellipse ngon(sides) star(sides,inner) pentagon hexagon octagon heart arrow chevron crescent bolt gear(sides) spiral wave zigzag arc(start,end) pie(start,end) donut(inner) target crosshair brackets check xmark trapezoid parallelogram semicircle droplet shield cloud roundrect(radius) capsule grid text path
+ name, tag (skupina) · x,y -1..1 (0,0 střed, +x doprava, +y dolů) · size (1 = poloměr 90 px) · aspect (roztažení do šířky) · rotation (°) · z (pořadí)
+ color, stroke: libovolná CSS barva (red, tomato, lightblue, #ff8800, rgb(), hsl()) · opacity 0..1 · glow 0..80 · fill · strokeWidth · dash · blend (lighter|screen|multiply|overlay|difference)
+ gradient {to:barva, angle:°, radial:bool} · text + font (mono|sans|serif|display), align, bold; emoji v textu fungují · d = SVG cesta v souřadnicích -50..50 nebo points [[x,y],...] -1..1
+ text šablony: {hr} {heading} {dir} {pitch} {roll} {mode} {lock} {time} {date} {battery} {charging}
+ anim {spin °/s, pulse 0..1, speed, orbit 0..1, hue °/s (duha), flow (běžící čárkování)} · blink
+ bind [{prop: x|y|size|rotation|opacity|start|end|aspect|glow, source: heading|pitch|roll|hr|seconds|battery|second|minute|hour, scale, offset}] = napojení na živá data
+OPERACE:
+ {"op":"add",...prvek} | {"op":"modify","sel":{"name"|"tag"|"type"|"color"|"all":true},"set":{...},"rel":{"dx","dy","scale","rotate"}} (prázdný sel = poslední prvek; dx/dy 0.1 kousek, 0.25 běžně) | {"op":"remove","sel":{...}}
+ {"op":"clone","sel":{...},"count":3,"rel":{"dx":0.2,"rotate":15}} | {"op":"pattern","mode":"line|grid|circle","count":12,"x":0,"y":0,"dx","dy","cols","radius"(v jednotkách osy y),"template":{...prvek}}
+ {"op":"clearAll"} {"op":"undo"} {"op":"redo"} {"op":"restore"} {"op":"reset"} · {"op":"save","name":"x"} {"op":"load","name":"x"}
+ {"op":"layer","name":"frame|compass|reticle|reactor|biometrics|gyro|tactical|jarvis|panels","on":true,"opacity","dx","dy","scale"} (původní části HUDu)
+ {"op":"theme","preset":"ironman|matrix|ice|sunset|cyberpunk|mono|blood|gold|ocean|royal"} nebo {"op":"theme","primary","secondary","accent","bg","bgOpacity"} nebo {"op":"theme","reset":true}
+ {"op":"rule","name":"x","when":{"source":"hr","cmp":"gt|gte|lt|lte|between|eq","value":160,"value2":0},"then":[ops],"else":[ops]} (akce se provedou při změně splnění podmínky; v nich nepoužívej rule/undo/save/load) · {"op":"unrule","name":"x"}
+ {"op":"mode","name":"RECON|COMBAT|FLIGHT|SCAN"} {"op":"lock","on":true} {"op":"calibrate"} {"op":"sound","freq":880,"ms":200,"wave":"sine|square|triangle|sawtooth"}
 Složité věci skládej z více prvků se stejným tag. Příklady:
 "změň oranžovou na modrou" → [HUD:[{"op":"modify","sel":{"color":"orange"},"set":{"color":"blue"}}]]
 "ukaž můj tep vpravo nahoře červeně" → [HUD:[{"op":"add","type":"text","name":"tep","text":"{hr} BPM","x":0.7,"y":-0.8,"color":"red","size":1.2}]]
-"udělej celý HUD červený" → [HUD:[{"op":"theme","primary":"#ef4444","secondary":"#b91c1c","accent":"#fee2e2"}]]
-"šipka ukazující sever" → [HUD:[{"op":"add","type":"path","name":"sever","d":"M0 -45 L20 30 L0 15 L-20 30 Z","color":"white","bind":[{"prop":"rotation","source":"heading","scale":-1}]}]]
-"posuň kompas dolů a zmenši panely" → [HUD:[{"op":"layer","name":"compass","dy":0.3},{"op":"layer","name":"panels","scale":0.8}]]`;
+"tep jako ukazatel" → [HUD:[{"op":"add","type":"arc","name":"tepring","x":0.75,"y":-0.5,"size":1.2,"strokeWidth":10,"start":-90,"color":"red","bind":[{"prop":"end","source":"hr","scale":1.5,"offset":-90}]}]]
+"analogové hodinky" → [HUD:[{"op":"add","type":"ring","name":"ciferník","tag":"hodiny","x":0,"y":0,"size":1.5},{"op":"add","type":"path","name":"vteřiny","tag":"hodiny","d":"M0 0 L0 -50","x":0,"y":0,"size":1.4,"strokeWidth":3,"color":"red","bind":[{"prop":"rotation","source":"second","scale":6}]},{"op":"add","type":"path","name":"minuty","tag":"hodiny","d":"M0 0 L0 -50","x":0,"y":0,"size":1.2,"strokeWidth":5,"bind":[{"prop":"rotation","source":"minute","scale":6}]},{"op":"add","type":"path","name":"hodiny","tag":"hodiny","d":"M0 0 L0 -50","x":0,"y":0,"size":0.8,"strokeWidth":7,"bind":[{"prop":"rotation","source":"hour","scale":30}]}]]
+"když tep přes 160, přebarvi HUD na červeno a pípni" → [HUD:[{"op":"rule","name":"hr-alarm","when":{"source":"hr","cmp":"gt","value":160},"then":[{"op":"theme","preset":"blood"},{"op":"add","type":"text","name":"hr-warn","text":"HR {hr}!","y":-0.7,"color":"red","blink":true},{"op":"sound","freq":880,"ms":300}],"else":[{"op":"theme","reset":true},{"op":"remove","sel":{"name":"hr-warn"}}]}]]
+"šipka ukazující sever" → [HUD:[{"op":"add","type":"arrow","name":"sever","color":"white","rotation":-90,"bind":[{"prop":"rotation","source":"heading","scale":-1,"offset":-90}]}]]
+"duhová hvězda" → [HUD:[{"op":"add","type":"star","name":"duha","color":"red","anim":{"hue":120,"spin":30}}]]`;
 
 function buildAssistantSystem() {
   const nameOf = (hex) => Object.keys(COLORS).find(k => COLORS[k] === hex) || hex;
@@ -610,7 +900,9 @@ function buildAssistantSystem() {
   }));
   let saved = [];
   try { saved = Object.keys(localStorage).filter(k => k.startsWith('mark7_scene_')).map(k => k.slice(12)); } catch (e) {}
-  return `${buildJarvisSystemInstruction()}\n\n${OPS_DOC}\n\nSTAV HUDU:\nvlastní prvky (poslední je nejnovější): ${JSON.stringify(els)}\nčásti HUDu: ${JSON.stringify(layers)}\nbarvy tématu: ${JSON.stringify(state.palette)}\nuložené scény: ${JSON.stringify(saved)}`;
+  const rules = state.rules.map(r => ({ name: r.name, when: r.when, active: r.active }));
+  const live = { heading: Math.round(state.heading), hr: state.heartRate || null, battery: state.battery, mode: state.mode };
+  return `${buildJarvisSystemInstruction()}\n\n${OPS_DOC}\n\nSTAV HUDU:\nvlastní prvky (poslední je nejnovější): ${JSON.stringify(els)}\nčásti HUDu: ${JSON.stringify(layers)}\nbarvy tématu: ${JSON.stringify(state.palette)}\npravidla: ${JSON.stringify(rules)}\nživá data: ${JSON.stringify(live)}\nuložené scény: ${JSON.stringify(saved)}`;
 }
 
 // snímek HUDu s mřížkou, aby AI viděla, co je kde (souřadnice x,y -1..1)
@@ -657,6 +949,8 @@ async function handleCommand(raw) {
 }
 
 const pathCache = new Map();
+const FONTS = { mono: 'monospace', sans: 'system-ui, Arial, sans-serif', serif: 'Georgia, serif', display: 'Impact, Haettenschweiler, sans-serif' };
+const NATIVE_FILL = ['circle', 'ring', 'square', 'rectangle', 'triangle', 'diamond'];
 
 function fillTemplate(str) {
   const d = new Date(), pad = (v) => String(v).padStart(2, '0');
@@ -664,7 +958,8 @@ function fillTemplate(str) {
   const vars = {
     hr: state.bleConnected && state.heartRate > 0 ? state.heartRate : '--', heading: hd, dir: getCardinalDirection(hd),
     pitch: Math.round(state.pitchDeg), roll: Math.round(state.rollDeg), mode: state.mode, lock: state.targetLocked ? 'LOCKED' : 'FREE',
-    time: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, date: `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`
+    time: `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`, date: `${d.getDate()}.${d.getMonth() + 1}.${d.getFullYear()}`,
+    battery: state.battery ?? '--', charging: state.charging ? '⚡' : ''
   };
   return str.replace(/\{(\w+)\}/g, (m, k) => (k in vars ? vars[k] : m));
 }
@@ -681,67 +976,82 @@ function layerBegin(name) {
   }
 }
 
+function paintStyle(el, col, R) { // jednobarevně nebo přechod (souřadnice v aktuální transformaci)
+  const gd = el.gradient;
+  if (!gd || !gd.to) return col;
+  let g;
+  if (gd.radial) g = ctx.createRadialGradient(0, 0, 0, 0, 0, R);
+  else { const a = (gd.angle || 0) * Math.PI / 180; g = ctx.createLinearGradient(-Math.cos(a) * R, -Math.sin(a) * R, Math.cos(a) * R, Math.sin(a) * R); }
+  g.addColorStop(0, col); g.addColorStop(1, gd.to);
+  return g;
+}
+
 function drawCustomElements(time) {
   const now = performance.now() / 1000;
   const cx = HUD_W / 2, cy = HUD_H / 2;
-  const tel = { heading: state.heading, pitch: state.pitchDeg, roll: state.rollDeg, hr: state.heartRate, seconds: time };
+  const tel = telemetry(time);
+  evalRules(tel);
   const order = state.custom.slice().sort((a, b) => (a.z || 0) - (b.z || 0));
   for (const el of order) {
-    let { x, y, size, rotation = 0, opacity = 1 } = el;
+    const V = { x: el.x, y: el.y, size: el.size, rotation: el.rotation || 0, opacity: el.opacity ?? 1, start: el.start ?? 0, end: el.end ?? 270, aspect: el.aspect ?? 1, glow: el.glow ?? 28 };
     for (const b of el.bind || []) { // napojení na živá data
-      const v = (tel[b.source] || 0) * b.scale + b.offset;
-      if (b.prop === 'x') x = v; else if (b.prop === 'y') y = v; else if (b.prop === 'size') size = v;
-      else if (b.prop === 'rotation') rotation = v; else opacity = v;
+      if (b.prop in V) V[b.prop] = (tel[b.source] ?? 0) * b.scale + b.offset;
     }
     const an = el.anim || {}, sp = an.speed || 3;
-    if (an.spin) rotation += an.spin * time;
-    if (an.pulse) size *= 1 + an.pulse * Math.sin(time * sp);
-    if (an.orbit) { x += an.orbit * Math.cos(time * sp * 0.5); y += an.orbit * Math.sin(time * sp * 0.5) * 0.6; }
+    if (an.spin) V.rotation += an.spin * time;
+    if (an.pulse) V.size *= 1 + an.pulse * Math.sin(time * sp);
+    if (an.orbit) { V.x += an.orbit * Math.cos(time * sp * 0.5); V.y += an.orbit * Math.sin(time * sp * 0.5) * 0.6; }
+    const col = an.hue ? hueShift(el.color, an.hue * time) : el.color;
     const age = now - el.t0;
     const pop = age < 0.35 ? 1 - Math.pow(1 - age / 0.35, 3) : 1;
-    const r = 90 * Math.max(0.01, size) * pop;
+    const r = 90 * Math.max(0.01, V.size) * pop;
     ctx.save();
-    ctx.translate(cx + x * 880, cy + y * 480);
-    ctx.rotate(rotation * Math.PI / 180);
-    ctx.globalAlpha = clamp(opacity, 0, 1) * (el.blink ? 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(time * 7)) : 1);
-    ctx.shadowColor = el.color; ctx.shadowBlur = el.glow ?? 28;
-    ctx.fillStyle = el.color; ctx.strokeStyle = el.stroke || el.color;
-    ctx.lineWidth = el.strokeWidth || Math.max(4, r * (el.type === 'ring' ? 0.22 : 0.12));
+    ctx.translate(cx + V.x * 880, cy + V.y * 480);
+    ctx.rotate(V.rotation * Math.PI / 180);
+    ctx.globalAlpha = clamp(V.opacity, 0, 1) * (el.blink ? 0.3 + 0.7 * (0.5 + 0.5 * Math.sin(time * 7)) : 1);
+    if (el.blend) ctx.globalCompositeOperation = el.blend;
+    ctx.shadowColor = col; ctx.shadowBlur = V.glow;
+    ctx.strokeStyle = el.stroke || col;
     ctx.lineJoin = 'round'; ctx.lineCap = 'round';
+    if (el.dash) { ctx.setLineDash([el.dash, el.dash * 0.7]); ctx.lineDashOffset = -(an.flow || 0) * time * 10; }
     if (el.type === 'text') {
-      ctx.font = `bold ${Math.round(52 * Math.max(0.05, size) * pop)}px monospace`;
-      ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+      ctx.fillStyle = paintStyle(el, col, r);
+      ctx.font = `${el.bold === false ? 'normal' : 'bold'} ${Math.round(52 * Math.max(0.05, V.size) * pop)}px ${FONTS[el.font] || FONTS.mono}`;
+      ctx.textAlign = el.align || 'center'; ctx.textBaseline = 'middle';
       ctx.fillText(fillTemplate(el.text || ''), 0, 0);
       ctx.restore();
       continue;
     }
-    if (el.type === 'path') {
-      let p2 = pathCache.get(el.d);
-      if (!p2) { try { p2 = new Path2D(el.d || ''); } catch (e) { p2 = new Path2D(); } pathCache.set(el.d, p2); }
+    const gen = GEN[el.type];
+    if (gen || el.type === 'path') {
+      const d = gen ? gen({ ...el, start: V.start, end: V.end }) : (el.d || '');
+      let p2 = pathCache.get(d);
+      if (!p2) {
+        if (pathCache.size > 500) pathCache.clear();
+        try { p2 = new Path2D(d); } catch (e) { p2 = new Path2D(); }
+        pathCache.set(d, p2);
+      }
       const k = r / 50;
-      ctx.scale(k, k);
+      ctx.scale(k * V.aspect, k);
+      ctx.fillStyle = paintStyle(el, col, 50);
       ctx.lineWidth = (el.strokeWidth || Math.max(4, r * 0.08)) / k;
-      if (el.fill) ctx.fill(p2);
+      if (el.fill) ctx.fill(p2, 'evenodd');
       if (!el.fill || el.strokeWidth || el.stroke) ctx.stroke(p2);
       ctx.restore();
       continue;
     }
+    ctx.scale(V.aspect, 1);
+    ctx.fillStyle = paintStyle(el, col, r);
+    ctx.lineWidth = el.strokeWidth || Math.max(4, r * (el.type === 'ring' ? 0.22 : 0.12));
     ctx.beginPath();
     if (el.type === 'circle' || el.type === 'ring') ctx.arc(0, 0, r, 0, Math.PI * 2);
     else if (el.type === 'square') ctx.rect(-r, -r, 2 * r, 2 * r);
     else if (el.type === 'rectangle') ctx.rect(-1.6 * r, -0.9 * r, 3.2 * r, 1.8 * r);
     else if (el.type === 'triangle') { ctx.moveTo(0, -r); ctx.lineTo(0.95 * r, 0.8 * r); ctx.lineTo(-0.95 * r, 0.8 * r); ctx.closePath(); }
     else if (el.type === 'diamond') { ctx.moveTo(0, -r); ctx.lineTo(0.75 * r, 0); ctx.lineTo(0, r); ctx.lineTo(-0.75 * r, 0); ctx.closePath(); }
-    else if (el.type === 'star') {
-      for (let i = 0; i < 10; i++) {
-        const ang = -Math.PI / 2 + i * Math.PI / 5, rr = i % 2 ? r * 0.45 : r;
-        i ? ctx.lineTo(Math.cos(ang) * rr, Math.sin(ang) * rr) : ctx.moveTo(Math.cos(ang) * rr, Math.sin(ang) * rr);
-      }
-      ctx.closePath();
-    }
     else if (el.type === 'cross') { ctx.lineWidth = el.strokeWidth || r * 0.3; ctx.moveTo(-r, 0); ctx.lineTo(r, 0); ctx.moveTo(0, -r); ctx.lineTo(0, r); }
     else if (el.type === 'line') { ctx.lineWidth = el.strokeWidth || Math.max(6, r * 0.1); ctx.moveTo(-1.6 * r, 0); ctx.lineTo(1.6 * r, 0); }
-    if (el.fill && FILLED.concat('ring').includes(el.type)) {
+    if (el.fill && NATIVE_FILL.includes(el.type)) {
       ctx.fill();
       if (el.stroke && el.stroke !== el.color) ctx.stroke();
     } else ctx.stroke();
