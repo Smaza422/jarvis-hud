@@ -561,3 +561,79 @@ updateMandala = function (time) {
   // stopu ukazuj jen když se fakt kreslí
   trail.visible = circleTrail.length > 3 && now - lastDrawMove < 600 && !circlePortal;
 };
+
+// --- Efekty prázdného kruhu: pulz, záře, jiskry po obvodu, rotující runy ---
+const ringGlowMat = new THREE.MeshBasicMaterial({
+  color: 0xff7a00, transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+});
+const ringGlow = new THREE.Mesh(new THREE.RingGeometry(0.42, 0.56, 96), ringGlowMat);
+ringGlow.visible = false;
+scene.add(ringGlow);
+
+// runy na kruhu
+function ringRunesTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 1024;
+  const x = c.getContext('2d');
+  x.translate(512, 512);
+  x.fillStyle = '#ffb347'; x.shadowColor = '#ff7a00'; x.shadowBlur = 14;
+  x.font = 'bold 52px serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const runes = 'ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ';
+  for (let i = 0; i < 28; i++) {
+    const a = (i / 28) * Math.PI * 2;
+    x.save(); x.rotate(a); x.translate(0, -462); x.fillText(runes[i % runes.length], 0, 0); x.restore();
+  }
+  return new THREE.CanvasTexture(c);
+}
+const ringRunesMat = new THREE.MeshBasicMaterial({
+  map: ringRunesTexture(), transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+});
+const ringRunes = new THREE.Mesh(new THREE.PlaneGeometry(1.06, 1.06), ringRunesMat);
+ringRunes.visible = false;
+scene.add(ringRunes);
+
+// jiskry po obvodu kruhu
+const ringSparkCount = 260;
+const ringSparkPos = new Float32Array(ringSparkCount * 3);
+const ringSparkSeed = new Float32Array(ringSparkCount);
+for (let i = 0; i < ringSparkCount; i++) ringSparkSeed[i] = Math.random();
+const ringSparkGeo = new THREE.BufferGeometry();
+ringSparkGeo.setAttribute('position', new THREE.BufferAttribute(ringSparkPos, 3));
+const ringSparkMat = new THREE.PointsMaterial({
+  color: 0xffc266, size: 0.014, transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const ringSparks = new THREE.Points(ringSparkGeo, ringSparkMat);
+ringSparks.visible = false;
+ringSparks.frustumCulled = false;
+scene.add(ringSparks);
+
+const _updateMandalaV11 = updateMandala;
+updateMandala = function (time) {
+  _updateMandalaV11(time);
+  if (circlePortal && ring.visible) {
+    const pulse = 1 + 0.03 * Math.sin(time * 4);
+    ringGlow.visible = ringRunes.visible = ringSparks.visible = true;
+    for (const obj of [ringGlow, ringRunes, ringSparks]) {
+      obj.position.copy(ring.position);
+      obj.quaternion.copy(ring.quaternion);
+      obj.scale.setScalar(ring.scale.x * pulse);
+    }
+    ringRunes.rotation.z = time * 0.35;
+    ringGlowMat.opacity = (0.28 + 0.14 * Math.sin(time * 4)) * mandalaPower;
+    ringRunesMat.opacity = 0.9 * mandalaPower;
+    ringSparkMat.opacity = mandalaPower;
+    for (let i = 0; i < ringSparkCount; i++) {
+      const seed = ringSparkSeed[i];
+      const ang = seed * Math.PI * 2 + time * (0.8 + seed * 1.4);
+      const r = 0.48 + 0.035 * Math.sin(time * 5 + seed * 50);
+      ringSparkPos[i * 3] = Math.cos(ang) * r;
+      ringSparkPos[i * 3 + 1] = Math.sin(ang) * r;
+      ringSparkPos[i * 3 + 2] = (seed - 0.5) * 0.04;
+    }
+    ringSparkGeo.attributes.position.needsUpdate = true;
+  } else {
+    ringGlow.visible = ringRunes.visible = ringSparks.visible = false;
+  }
+};
