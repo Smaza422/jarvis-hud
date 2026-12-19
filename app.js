@@ -180,3 +180,153 @@ async function start() {
 }
 
 startBtn.addEventListener('click', start);
+
+// --- Doctor Strange mandala ---
+function mandalaTexture() {
+  const c = document.createElement('canvas'); c.width = c.height = 1024;
+  const x = c.getContext('2d');
+  x.translate(512, 512);
+  x.strokeStyle = '#ffb347'; x.fillStyle = '#ffb347';
+  x.shadowColor = '#ff7a00'; x.shadowBlur = 18;
+  for (const [r, w] of [[480, 10], [440, 4], [330, 6], [300, 3], [190, 5], [150, 3]]) {
+    x.lineWidth = w; x.beginPath(); x.arc(0, 0, r, 0, Math.PI * 2); x.stroke();
+  }
+  // runy kolem dokola
+  x.font = 'bold 44px serif'; x.textAlign = 'center'; x.textBaseline = 'middle';
+  const runes = 'ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ';
+  for (let i = 0; i < 36; i++) {
+    const a = (i / 36) * Math.PI * 2;
+    x.save(); x.rotate(a); x.translate(0, -385); x.fillText(runes[i % runes.length], 0, 0); x.restore();
+  }
+  // vnitřní geometrie: dva trojúhelníky + čtverec
+  x.lineWidth = 5;
+  for (const rot of [0, Math.PI]) {
+    x.beginPath();
+    for (let i = 0; i <= 3; i++) {
+      const a = rot + (i / 3) * Math.PI * 2 - Math.PI / 2;
+      const px = Math.cos(a) * 300, py = Math.sin(a) * 300;
+      i === 0 ? x.moveTo(px, py) : x.lineTo(px, py);
+    }
+    x.stroke();
+  }
+  x.beginPath();
+  for (let i = 0; i <= 4; i++) {
+    const a = (i / 4) * Math.PI * 2 + Math.PI / 4;
+    const px = Math.cos(a) * 190, py = Math.sin(a) * 190;
+    i === 0 ? x.moveTo(px, py) : x.lineTo(px, py);
+  }
+  x.stroke();
+  // paprsky
+  x.lineWidth = 3;
+  for (let i = 0; i < 24; i++) {
+    const a = (i / 24) * Math.PI * 2;
+    x.beginPath();
+    x.moveTo(Math.cos(a) * 330, Math.sin(a) * 330);
+    x.lineTo(Math.cos(a) * 440, Math.sin(a) * 440);
+    x.stroke();
+  }
+  const tex = new THREE.CanvasTexture(c);
+  tex.anisotropy = 4;
+  return tex;
+}
+
+const mandala = new THREE.Group();
+const mandalaTex = mandalaTexture();
+const mandalaLayers = [];
+for (const [scale, speed, opacity] of [[1, 0.6, 0.95], [0.72, -1.1, 0.8], [0.45, 1.7, 0.9]]) {
+  const mat = new THREE.MeshBasicMaterial({
+    map: mandalaTex, transparent: true, opacity: 0,
+    blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+  });
+  const mesh = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), mat);
+  mesh.scale.setScalar(scale);
+  mandala.add(mesh);
+  mandalaLayers.push({ mesh, mat, speed, opacity });
+}
+// jiskry kolem obvodu
+const sparkCount = 400;
+const sparkPos = new Float32Array(sparkCount * 3);
+const sparkSeed = new Float32Array(sparkCount);
+for (let i = 0; i < sparkCount; i++) sparkSeed[i] = Math.random();
+const sparkGeo = new THREE.BufferGeometry();
+sparkGeo.setAttribute('position', new THREE.BufferAttribute(sparkPos, 3));
+const sparkMat = new THREE.PointsMaterial({
+  color: 0xffa63d, size: 0.012, transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const sparks = new THREE.Points(sparkGeo, sparkMat);
+mandala.add(sparks);
+mandala.visible = false;
+scene.add(mandala);
+
+let mandalaState = 'idle'; // idle | ready | active
+let readySince = 0;
+let mandalaPower = 0;
+
+function palmCenter(hand) {
+  const j = hand.joints;
+  if (!j || !j['wrist'] || !j['wrist'].visible) return null;
+  const pts = ['wrist', 'index-finger-metacarpal', 'middle-finger-metacarpal', 'pinky-finger-metacarpal']
+    .map((n) => j[n]).filter((p) => p && p.visible);
+  if (pts.length < 3) return null;
+  const c = new THREE.Vector3();
+  for (const p of pts) c.add(p.position);
+  return c.divideScalar(pts.length);
+}
+
+function updateMandala(time) {
+  const hands = [renderer.xr.getHand(0), renderer.xr.getHand(1)];
+  const a = palmCenter(hands[0]);
+  const b = palmCenter(hands[1]);
+  const now = performance.now();
+
+  if (a && b) {
+    const dist = a.distanceTo(b);
+    if (mandalaState === 'idle' && dist < 0.16) { mandalaState = 'ready'; readySince = now; }
+    if (mandalaState === 'ready') {
+      if (dist > 0.28) mandalaState = 'idle';
+      else if (now - readySince > 250 && dist > 0.20) mandalaState = 'active';
+    }
+    if (mandalaState === 'active') {
+      if (dist < 0.10) mandalaState = 'idle';
+      const mid = a.clone().add(b).multiplyScalar(0.5);
+      mandala.position.lerp(mid, 0.35);
+      const size = THREE.MathUtils.clamp(dist * 1.6, 0.25, 1.1);
+      mandala.scale.setScalar(THREE.MathUtils.lerp(mandala.scale.x || size, size, 0.25));
+      mandalaPower = Math.min(1, mandalaPower + 0.04);
+    }
+  } else if (mandalaState !== 'active') {
+    mandalaState = 'idle';
+  }
+  if (mandalaState !== 'active') mandalaPower = Math.max(0, mandalaPower - 0.03);
+
+  mandala.visible = mandalaPower > 0.01;
+  if (!mandala.visible) return;
+  // mandala míří k hlavě
+  const camPos = new THREE.Vector3();
+  camera.getWorldPosition(camPos);
+  mandala.lookAt(camPos);
+  for (const layer of mandalaLayers) {
+    layer.mesh.rotation.z += layer.speed * 0.016;
+    layer.mat.opacity = layer.opacity * mandalaPower;
+  }
+  sparkMat.opacity = mandalaPower;
+  for (let i = 0; i < sparkCount; i++) {
+    const seed = sparkSeed[i];
+    const ang = seed * Math.PI * 2 + time * (0.5 + seed);
+    const r = 0.48 + 0.08 * Math.sin(time * 3 + seed * 40);
+    sparkPos[i * 3] = Math.cos(ang) * r;
+    sparkPos[i * 3 + 1] = Math.sin(ang) * r;
+    sparkPos[i * 3 + 2] = (seed - 0.5) * 0.05;
+  }
+  sparkGeo.attributes.position.needsUpdate = true;
+}
+
+// zapoj do render smyčky
+const clock = new THREE.Clock();
+const prevLoop = renderer.getAnimationLoop ? null : null;
+renderer.setAnimationLoop(() => {
+  for (const m of handModels) patchHandModel(m);
+  updateMandala(clock.getElapsedTime());
+  renderer.render(scene, camera);
+});
