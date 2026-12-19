@@ -422,3 +422,78 @@ updateMandala = function (time) {
   }
   _updateMandalaV7(time);
 };
+
+// --- Kreslení kruhu jednou rukou kolem druhé ---
+let circleTrail = []; // body dráhy kreslící ruky
+let circlePortal = null;
+const trailGeo = new THREE.BufferGeometry();
+const trailPos = new Float32Array(300 * 3);
+trailGeo.setAttribute('position', new THREE.BufferAttribute(trailPos, 3));
+const trailMat = new THREE.PointsMaterial({
+  color: 0xffb347, size: 0.015, transparent: true, opacity: 0.95,
+  blending: THREE.AdditiveBlending, depthWrite: false,
+});
+const trail = new THREE.Points(trailGeo, trailMat);
+trail.visible = false;
+trail.frustumCulled = false;
+scene.add(trail);
+
+const _updateMandalaV8 = updateMandala;
+updateMandala = function (time) {
+  const hands = [renderer.xr.getHand(0), renderer.xr.getHand(1)];
+  const a = palmCenter(hands[0]);
+  const b = palmCenter(hands[1]);
+
+  if (a && b && mandalaState !== 'active' && !portal && !thrown) {
+    // jedna ruka v klidu před sebou, druhá kreslí
+    const still = a; const drawing = b;
+    const last = circleTrail[circleTrail.length - 1];
+    if (!last || last.distanceTo(drawing) > 0.02) {
+      circleTrail.push(drawing.clone());
+      if (circleTrail.length > 300) circleTrail.shift();
+    }
+    // detekce uzavřeného kruhu: dráha dlouhá a konec blízko začátku
+    if (circleTrail.length > 25) {
+      const start = circleTrail[0];
+      const end = circleTrail[circleTrail.length - 1];
+      let pathLen = 0;
+      for (let i = 1; i < circleTrail.length; i++) pathLen += circleTrail[i].distanceTo(circleTrail[i - 1]);
+      if (pathLen > 0.9 && end.distanceTo(start) < 0.12) {
+        const center = new THREE.Vector3();
+        for (const p of circleTrail) center.add(p);
+        center.divideScalar(circleTrail.length);
+        let radius = 0;
+        for (const p of circleTrail) radius = Math.max(radius, p.distanceTo(center));
+        circlePortal = { pos: center, size: radius * 2 };
+        circleTrail = [];
+      }
+    }
+    // vykresli stopu
+    trail.visible = circleTrail.length > 1;
+    for (let i = 0; i < 300; i++) {
+      const p = circleTrail[Math.min(i, circleTrail.length - 1)] || drawing;
+      trailPos[i * 3] = p.x; trailPos[i * 3 + 1] = p.y; trailPos[i * 3 + 2] = p.z;
+    }
+    trailGeo.attributes.position.needsUpdate = true;
+  } else {
+    trail.visible = false;
+    if (!a || !b) circleTrail = [];
+  }
+
+  if (circlePortal) {
+    mandalaPower = Math.min(1, mandalaPower + 0.05);
+    mandala.visible = true;
+    mandala.position.lerp(circlePortal.pos, 0.15);
+    mandala.scale.setScalar(THREE.MathUtils.lerp(mandala.scale.x, circlePortal.size, 0.1));
+    const camPos = new THREE.Vector3();
+    camera.getWorldPosition(camPos);
+    mandala.lookAt(camPos);
+    for (const layer of mandalaLayers) {
+      layer.mesh.rotation.z += layer.speed * 0.016;
+      layer.mat.opacity = layer.opacity * mandalaPower;
+    }
+    sparkMat.opacity = mandalaPower;
+    return;
+  }
+  _updateMandalaV8(time);
+};
