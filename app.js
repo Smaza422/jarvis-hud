@@ -291,7 +291,7 @@ function updateMandala(time) {
       if (dist < 0.10) mandalaState = 'idle';
       const mid = a.clone().add(b).multiplyScalar(0.5);
       mandala.position.lerp(mid, 0.35);
-      const size = THREE.MathUtils.clamp(dist * 1.6, 0.25, 1.1);
+      const size = THREE.MathUtils.clamp(dist * 0.9, 0.12, 0.9);
       mandala.scale.setScalar(THREE.MathUtils.lerp(mandala.scale.x || size, size, 0.25));
       mandalaPower = Math.min(1, mandalaPower + 0.04);
     }
