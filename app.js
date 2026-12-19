@@ -533,3 +533,31 @@ updateMandala = function (time) {
     ring.visible = ring2.visible = false;
   }
 };
+
+// --- Oprava stopy: tečky jen při kreslení kruhu, pak pravidelný kruh ---
+let lastDrawMove = 0;
+let prevDrawing = null;
+const _updateMandalaV10 = updateMandala;
+updateMandala = function (time) {
+  const hands = [renderer.xr.getHand(0), renderer.xr.getHand(1)];
+  const a = palmCenter(hands[0]);
+  const b = palmCenter(hands[1]);
+  const now = performance.now();
+
+  if (a && b) {
+    if (prevDrawing && b.distanceTo(prevDrawing) > 0.008) lastDrawMove = now;
+    prevDrawing = b.clone();
+    // když kreslící ruka stojí, stopu smaž
+    if (now - lastDrawMove > 600) circleTrail = [];
+    // stopa jen když je kreslící ruka blízko druhé ruky (kreslí kolem ní)
+    if (a.distanceTo(b) > 0.45) circleTrail = [];
+  } else {
+    circleTrail = [];
+    prevDrawing = null;
+  }
+
+  _updateMandalaV10(time);
+
+  // stopu ukazuj jen když se fakt kreslí
+  trail.visible = circleTrail.length > 3 && now - lastDrawMove < 600 && !circlePortal;
+};
