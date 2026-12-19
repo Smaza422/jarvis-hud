@@ -12,18 +12,20 @@
   button{background:#00d4ff;color:#00131a;border:0;border-radius:999px;padding:16px 34px;font-size:18px;font-weight:700;cursor:pointer}
   button:disabled{opacity:.45;cursor:default}
   #status{font-size:14px;opacity:.85}
+  #version{position:fixed;top:0;left:0;right:0;padding:10px 16px;background:#ffb347;color:#1a0e00;font-weight:800;font-size:18px;text-align:center;z-index:10}
 </style>
 <script type="importmap">
 {"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"}}
 </script>
 </head>
 <body>
+<div id="version">Verze 4 — Strange mandala: dlaně k sobě, podrž, roztáhni</div>
 <div id="ui">
   <h1>HAND TRACKING</h1>
   <p>Detailní zvýrazněný model rukou v passthrough. Otevři na Meta Questu a klepni na start.</p>
   <button id="start">Spustit passthrough</button>
   <div id="status"></div>
 </div>
-<script type="module" src="./app.js"></script>
+<script type="module" src="./app.js?v=4"></script>
 </body>
 </html>
