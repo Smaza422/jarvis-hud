@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Hand Tracking</title>
+<style>
+  html,body{margin:0;height:100%;background:#05070a;color:#e8f6ff;font-family:system-ui,sans-serif;overflow:hidden}
+  #ui{position:fixed;inset:0;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:16px;text-align:center;padding:24px}
+  h1{margin:0;font-size:32px;letter-spacing:.08em}
+  p{margin:0;opacity:.75;max-width:520px;line-height:1.5}
+  button{background:#00d4ff;color:#00131a;border:0;border-radius:999px;padding:16px 34px;font-size:18px;font-weight:700;cursor:pointer}
+  button:disabled{opacity:.45;cursor:default}
+  #status{font-size:14px;opacity:.85}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="ui">
+  <h1>HAND TRACKING</h1>
+  <p>Detailní zvýrazněný model rukou v passthrough. Otevři na Meta Questu a klepni na start.</p>
+  <button id="start">Spustit passthrough</button>
+  <div id="status"></div>
+</div>
+<script type="module" src="./app.js"></script>
+</body>
+</html>
