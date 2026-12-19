@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="cs">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, user-scalable=no">
+<title>Test verze</title>
+<style>
+  html,body{margin:0;height:100%;background:#05070a;color:#e8f6ff;font-family:system-ui,sans-serif;overflow:hidden;touch-action:none}
+  #version{position:fixed;top:0;left:0;right:0;padding:10px 16px;background:#ffb347;color:#1a0e00;font-weight:800;font-size:16px;text-align:center;z-index:10}
+  #hint{position:fixed;bottom:0;left:0;right:0;padding:12px;text-align:center;opacity:.85;font-size:14px;z-index:10}
+  canvas{display:block}
+</style>
+<script type="importmap">
+{"imports":{"three":"https://unpkg.com/three@0.169.0/build/three.module.js","three/addons/":"https://unpkg.com/three@0.169.0/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="version">Testovací verze pro telefon — mandala a kruh</div>
+<div id="hint">Dva prsty od sebe = mandala · nakresli prstem kruh = kruh s efekty · klepni = reset</div>
+<script type="module">
+import * as THREE from 'three';
+const renderer = new THREE.WebGLRenderer({alpha:true, antialias:true});
+renderer.setPixelRatio(Math.min(devicePixelRatio,2));
+renderer.setSize(innerWidth, innerHeight);
+renderer.setClearColor(0x000000,0);
+document.body.appendChild(renderer.domElement);
+const scene = new THREE.Scene();
+const camera = new THREE.PerspectiveCamera(60, innerWidth/innerHeight, .01, 20);
+camera.position.z = 2;
+
+// mandala textura
+function mandalaTexture(){
+  const c=document.createElement('canvas');c.width=c.height=1024;
+  const x=c.getContext('2d');x.translate(512,512);
+  x.strokeStyle='#ffb347';x.fillStyle='#ffb347';x.shadowColor='#ff7a00';x.shadowBlur=18;
+  for(const [r,w] of [[480,10],[440,4],[330,6],[300,3],[190,5],[150,3]]){
+    x.lineWidth=w;x.beginPath();x.arc(0,0,r,0,Math.PI*2);x.stroke();
+  }
+  x.font='bold 44px serif';x.textAlign='center';x.textBaseline='middle';
+  const runes='ᚠᚢᚦᚨᚱᚲᚷᚹᚺᚾᛁᛃᛇᛈᛉᛊᛏᛒᛖᛗᛚᛜᛞᛟ';
+  for(let i=0;i<36;i++){const a=i/36*Math.PI*2;x.save();x.rotate(a);x.translate(0,-385);x.fillText(runes[i%runes.length],0,0);x.restore();}
+  x.lineWidth=5;
+  for(const rot of [0,Math.PI]){x.beginPath();for(let i=0;i<=3;i++){const a=rot+i/3*Math.PI*2-Math.PI/2;const px=Math.cos(a)*300,py=Math.sin(a)*300;i===0?x.moveTo(px,py):x.lineTo(px,py);}x.stroke();}
+  return new THREE.CanvasTexture(c);
+}
+const tex = mandalaTexture();
+const mandala = new THREE.Group();
+const layers=[];
+for(const [s,sp,op] of [[1,.6,.95],[.72,-1.1,.8],[.45,1.7,.9]]){
+  const mat=new THREE.MeshBasicMaterial({map:tex,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+  const m=new THREE.Mesh(new THREE.PlaneGeometry(1,1),mat);m.scale.setScalar(s);mandala.add(m);layers.push({m,mat,sp,op});
+}
+mandala.visible=false;scene.add(mandala);
+
+// kruh s efekty
+const ringMat=new THREE.MeshBasicMaterial({color:0xffa63d,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+const ring=new THREE.Mesh(new THREE.RingGeometry(.46,.5,96),ringMat);ring.visible=false;scene.add(ring);
+const glowMat=new THREE.MeshBasicMaterial({color:0xff7a00,transparent:true,opacity:0,blending:THREE.AdditiveBlending,depthWrite:false,side:THREE.DoubleSide});
+const glow=new THREE.Mesh(new THREE.RingGeometry(.42,.56,96),glowMat);glow.visible=false;scene.add(glow);
+
+function toWorld(px,py){
+  const v=new THREE.Vector3(px/innerWidth*2-1, -(py/innerHeight)*2+1, .5).unproject(camera);
+  const dir=v.sub(camera.position).normalize();
+  return camera.position.clone().addScaledVector(dir, 2);
+}
+
+let power=0, ringPower=0, trail=[], drawing=false;
+const pointers=new Map();
+addEventListener('pointerdown',e=>{pointers.set(e.pointerId,{x:e.clientX,y:e.clientY}); if(pointers.size===1){trail=[];drawing=true;}});
+addEventListener('pointermove',e=>{
+  if(!pointers.has(e.pointerId))return;
+  pointers.set(e.pointerId,{x:e.clientX,y:e.clientY});
+  if(pointers.size===1&&drawing){
+    const p=toWorld(e.clientX,e.clientY);
+    if(!trail.length||trail[trail.length-1].distanceTo(p)>.03)trail.push(p);
+    if(trail.length>25){
+      let len=0;for(let i=1;i<trail.length;i++)len+=trail[i].distanceTo(trail[i-1]);
+      if(len>1.2&&trail[trail.length-1].distanceTo(trail[0])<.25){
+        const c=new THREE.Vector3();for(const p of trail)c.add(p);c.divideScalar(trail.length);
+        let r=0;for(const p of trail)r=Math.max(r,p.distanceTo(c));
+        ring.position.copy(c);glow.position.copy(c);
+        ring.scale.setScalar(r*2);glow.scale.setScalar(r*2);
+        ring.visible=glow.visible=true;ringPower=1;trail=[];drawing=false;
+      }
+    }
+  }
+});
+const end=e=>{pointers.delete(e.pointerId); if(pointers.size===0){drawing=false;}};
+addEventListener('pointerup',end);addEventListener('pointercancel',end);
+addEventListener('dblclick',()=>{ring.visible=glow.visible=false;ringPower=0;});
+
+const clock=new THREE.Clock();
+renderer.setAnimationLoop(()=>{
+  const t=clock.getElapsedTime();
+  if(pointers.size>=2){
+    const [a,b]=[...pointers.values()];
+    const pa=toWorld(a.x,a.y),pb=toWorld(b.x,b.y);
+    const dist=pa.distanceTo(pb);
+    mandala.position.copy(pa.clone().add(pb).multiplyScalar(.5));
+    mandala.scale.setScalar(THREE.MathUtils.clamp(dist*.55,.1,1.4));
+    power=Math.min(1,power+.05);
+  } else power=Math.max(0,power-.03);
+  mandala.visible=power>.01;
+  for(const l of layers){l.m.rotation.z+=l.sp*.016;l.mat.opacity=l.op*power;}
+  if(ring.visible){
+    const pulse=1+.03*Math.sin(t*4);
+    glow.scale.setScalar(ring.scale.x*pulse);
+    ringMat.opacity=.95*ringPower;
+    glowMat.opacity=(.28+.14*Math.sin(t*4))*ringPower;
+  }
+  renderer.render(scene,camera);
+});
+addEventListener('resize',()=>{camera.aspect=innerWidth/innerHeight;camera.updateProjectionMatrix();renderer.setSize(innerWidth,innerHeight);});
+</script>
+</body>
+</html>
