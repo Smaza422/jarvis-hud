@@ -497,3 +497,39 @@ updateMandala = function (time) {
   }
   _updateMandalaV8(time);
 };
+
+// --- Prázdný kruh místo mandaly po nakreslení ---
+const ringMat = new THREE.MeshBasicMaterial({
+  color: 0xffa63d, transparent: true, opacity: 0,
+  blending: THREE.AdditiveBlending, depthWrite: false, side: THREE.DoubleSide,
+});
+const ring = new THREE.Mesh(new THREE.RingGeometry(0.46, 0.5, 96), ringMat);
+ring.visible = false;
+scene.add(ring);
+const ring2Mat = ringMat.clone();
+const ring2 = new THREE.Mesh(new THREE.RingGeometry(0.40, 0.42, 96), ring2Mat);
+ring2.visible = false;
+scene.add(ring2);
+
+const _updateMandalaV9 = updateMandala;
+updateMandala = function (time) {
+  const hadCircle = !!circlePortal;
+  _updateMandalaV9(time);
+  if (circlePortal) {
+    // schovej mandalu, ukaž jen prázdný kruh
+    mandala.visible = false;
+    ring.visible = ring2.visible = true;
+    ring.position.copy(mandala.position);
+    ring2.position.copy(mandala.position);
+    ring.scale.setScalar(mandala.scale.x);
+    ring2.scale.setScalar(mandala.scale.x);
+    const camPos = new THREE.Vector3();
+    camera.getWorldPosition(camPos);
+    ring.lookAt(camPos);
+    ring2.lookAt(camPos);
+    ringMat.opacity = 0.95 * mandalaPower;
+    ring2Mat.opacity = 0.6 * mandalaPower;
+  } else {
+    ring.visible = ring2.visible = false;
+  }
+};
