@@ -330,3 +330,50 @@ renderer.setAnimationLoop(() => {
   updateMandala(clock.getElapsedTime());
   renderer.render(scene, camera);
 });
+
+// --- Odhození mandaly ---
+// Sleduj rychlost středu mezi rukama; při prudkém pohybu mandala odletí.
+let prevMid = null;
+let midVel = new THREE.Vector3();
+let thrown = null; // {pos, vel, spin}
+const _origUpdateMandala = updateMandala;
+updateMandala = function (time) {
+  const hands = [renderer.xr.getHand(0), renderer.xr.getHand(1)];
+  const a = palmCenter(hands[0]);
+  const b = palmCenter(hands[1]);
+  if (a && b && mandalaState === 'active' && !thrown) {
+    const mid = a.clone().add(b).multiplyScalar(0.5);
+    if (prevMid) {
+      const v = mid.clone().sub(prevMid).divideScalar(1 / 72);
+      midVel.lerp(v, 0.4);
+      if (midVel.length() > 1.6) {
+        thrown = { vel: midVel.clone(), spin: (Math.random() - 0.5) * 6 };
+        mandalaState = 'idle';
+      }
+    }
+    prevMid = mid;
+  } else if (mandalaState !== 'active') {
+    prevMid = null;
+    midVel.set(0, 0, 0);
+  }
+
+  if (thrown) {
+    mandala.visible = true;
+    mandalaPower = Math.max(0, mandalaPower - 0.004);
+    mandala.position.addScaledVector(thrown.vel, 1 / 72);
+    thrown.vel.multiplyScalar(0.985);
+    thrown.vel.y -= 0.15 / 72; // mírný pokles
+    mandala.rotation.z += thrown.spin / 72;
+    for (const layer of mandalaLayers) {
+      layer.mesh.rotation.z += layer.speed * 0.016;
+      layer.mat.opacity = layer.opacity * mandalaPower;
+    }
+    sparkMat.opacity = mandalaPower;
+    if (mandalaPower <= 0.01 || mandala.position.length() > 8) {
+      thrown = null;
+      mandala.visible = false;
+    }
+    return;
+  }
+  _origUpdateMandala(time);
+};
