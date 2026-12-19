@@ -377,3 +377,48 @@ updateMandala = function (time) {
   }
   _origUpdateMandala(time);
 };
+
+// --- Portál: velká mandala po odhození drží před tebou, dokud držíš ruce od sebe ---
+const _updateMandalaV7 = updateMandala;
+let portal = null; // {pos, size}
+updateMandala = function (time) {
+  const hands = [renderer.xr.getHand(0), renderer.xr.getHand(1)];
+  const a = palmCenter(hands[0]);
+  const b = palmCenter(hands[1]);
+
+  // zachyť odhození velké mandaly -> portál
+  if (thrown && !portal && mandala.scale.x > 0.28) {
+    const camPos = new THREE.Vector3();
+    camera.getWorldPosition(camPos);
+    const dir = new THREE.Vector3();
+    camera.getWorldDirection(dir);
+    portal = {
+      pos: camPos.clone().addScaledVector(dir, 1.2),
+      size: Math.max(mandala.scale.x * 2.2, 0.7),
+    };
+    thrown = null;
+  }
+  // malá mandala po odhození rychle zmizí
+  if (thrown && mandala.scale.x <= 0.28) {
+    mandalaPower = Math.max(0, mandalaPower - 0.05);
+  }
+
+  if (portal) {
+    const holding = a && b && a.distanceTo(b) > 0.30;
+    mandalaPower = THREE.MathUtils.clamp(mandalaPower + (holding ? 0.05 : -0.04), 0, 1);
+    mandala.visible = mandalaPower > 0.01;
+    mandala.position.lerp(portal.pos, 0.08);
+    mandala.scale.setScalar(THREE.MathUtils.lerp(mandala.scale.x, portal.size, 0.06));
+    const camPos = new THREE.Vector3();
+    camera.getWorldPosition(camPos);
+    mandala.lookAt(camPos.x, mandala.position.y, camPos.z); // svisle před tebou
+    for (const layer of mandalaLayers) {
+      layer.mesh.rotation.z += layer.speed * 0.016;
+      layer.mat.opacity = layer.opacity * mandalaPower;
+    }
+    sparkMat.opacity = mandalaPower;
+    if (mandalaPower <= 0.01 && !holding) portal = null;
+    return;
+  }
+  _updateMandalaV7(time);
+};
